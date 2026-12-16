@@ -38,6 +38,9 @@ jobs:
         if: steps.gate.outputs.run == 'yes'
         with:
           python-version: "3.12"
+      - name: OKX 연결 확인
+        if: steps.gate.outputs.run == 'yes'
+        run: python run.py check --config ${{ vars.COPYBOT_CONFIG || 'config_okx.json' }}
       - name: 모의투자 실행 (5시간 50분)
         if: steps.gate.outputs.run == 'yes'
         env:
