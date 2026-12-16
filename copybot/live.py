@@ -24,6 +24,13 @@ from .util import (DAY_MS, HOUR_MS, append_csv, atomic_write_json, fmt_kst,
                    last_kst_hour_boundary, now_ms, pct, read_json, usd)
 
 
+def _chat_from(path: str | None) -> str:
+    """다른 봇 기록(예: OKX 계좌의 data/telegram_state.json)에 저장된 chat_id를 빌려 쓴다."""
+    if not path:
+        return ""
+    return str((read_json(path) or {}).get("chat_id", ""))
+
+
 class LiveRunner:
     def __init__(self, cfg: dict, api: HyperliquidAPI | None = None, bot: TelegramBot | None = None,
                  clock=None, source=None):
@@ -39,12 +46,19 @@ class LiveRunner:
         self.state_path = os.path.join(self.dir, "live_state.json")
         st = read_json(self.state_path)
         self.state = st or self._new_state()
+        if hasattr(self.source, "restore_seen"):
+            self.source.restore_seen(self.state.get("seen_items", {}))
         self.bot = bot or TelegramBot(cfg["telegram_token"],
-                                      cfg["telegram_chat_id"] or self.state.get("chat_id", ""),
+                                      cfg["telegram_chat_id"] or self.state.get("chat_id", "")
+                                      or _chat_from(cfg.get("telegram_chat_from")),
                                       cfg["telegram_api_url"],
-                                      os.path.join(self.dir, "telegram_outbox.txt"))
+                                      os.path.join(self.dir, "telegram_outbox.txt"),
+                                      prefix=cfg.get("telegram_prefix", ""),
+                                      listen=cfg.get("telegram_commands", True))
         self.bot.offset = max(self.bot.offset, self.state.get("tg_offset", 0))
         self.clock = clock or now_ms
+        if clock is not None and hasattr(self.source, "clock"):
+            self.source.clock = clock
         self.broker = PaperBroker.from_dict(self.state["broker"])
         self.trend = None
         self.broker_f = None  # 추세 필터 적용 계좌(비교용)
@@ -373,7 +387,7 @@ class LiveRunner:
             # 다음 실행까지 기다리는 동안 텔레그램 명령어에 답한다
             while time.time() - start < interval:
                 remain = interval - (time.time() - start)
-                if self.bot.enabled:
+                if self.bot.enabled and self.bot.listen:
                     self.bot.poll_commands(self.handle, wait_seconds=int(max(1, min(50, remain))))
                     self.save()
                 else:

@@ -1,0 +1,64 @@
+# 세 번째 계좌: 하이퍼리퀴드 트레이더 따라 하기(OKX 두 계좌와 따로, 동시에 돌아감).
+# 방식은 OKX 계좌와 같습니다: 30분마다 상위 35명 갱신, 3분마다 새 거래 확인, 기록은 data_hl 폴더.
+# 텔레그램은 알림만 보냅니다(앞에 [하이퍼리퀴드]). /status 같은 명령어는 OKX 쪽 봇이 받습니다.
+name: copybot-hyperliquid
+
+on:
+  schedule:
+    - cron: "30 */6 * * *"   # OKX 실행과 30분 어긋나게(저장 시각이 겹치지 않도록)
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: [".github/workflows/copybot_hl.yml"]
+
+concurrency:
+  group: copybot-hl   # OKX 실행(copybot)과 다른 줄 → 서로 기다리지 않고 동시에 돎
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  STOP_AFTER: "2026-12-30"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - name: 종료 날짜 확인
+        id: gate
+        run: |
+          today=$(TZ=Asia/Seoul date +%Y-%m-%d)
+          if [[ "$today" > "$STOP_AFTER" ]]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "종료 날짜($STOP_AFTER)가 지나 실행하지 않습니다."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          python-version: "3.12"
+      - name: 하이퍼리퀴드 연결 확인
+        if: steps.gate.outputs.run == 'yes'
+        run: python run.py check --config config_hl_live.json
+      - name: 모의투자 실행 (5시간 50분)
+        if: steps.gate.outputs.run == 'yes'
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python run.py live --config config_hl_live.json --minutes 350
+      - name: 기록 저장
+        if: always() && steps.gate.outputs.run == 'yes'
+        run: |
+          git config user.name "copybot"
+          git config user.email "copybot@users.noreply.github.com"
+          for f in data_hl/live_state.json data_hl/equity.csv data_hl/trades.csv data_hl/telegram_outbox.txt; do
+            [ -f "$f" ] && git add -f "$f"
+          done
+          git commit -m "하이퍼리퀴드 모의투자 기록 $(date -u +%Y-%m-%dT%H:%MZ)" || echo "변경 없음"
+          for i in 1 2 3 4 5; do
+            git push && break
+            git pull --rebase && git push && break
+            sleep $((i * 10))
+          done

@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from .selection import rerank_by_perp, select_top
-from .util import DAY_MS
+from .util import DAY_MS, now_ms
 
 
 class HyperliquidSource:
@@ -19,17 +19,49 @@ class HyperliquidSource:
         cs = self.api.candles(coin, "4h", now - 40 * h4, now)
         return [c[4] for c in cs if c[0] + h4 <= now]  # 끝난 봉만
 
-    def __init__(self, api, cfg: dict):
+    def __init__(self, api, cfg: dict, clock=None):
         self.api, self.cfg = api, cfg
+        self.clock = clock or now_ms
+        # 트레이더별로 '코인+방향' 포지션을 처음 본 시각. 하이퍼리퀴드는 코인마다 포지션이 하나로 합쳐져
+        # 언제 열었는지 알려주지 않으므로, 우리가 처음 본 시각을 '연 시각'으로 쓴다.
+        # 명단에 처음 들어온 순간 이미 들고 있던 포지션은 0(=예전 거래)으로 기록 → new_only면 따라 하지 않음.
+        self.seen = {}
+
+    def restore_seen(self, seen_items: dict) -> None:
+        """다시 켰을 때 저장된 기록으로 '처음 본 시각'을 복원(안 하면 재시작 때 따라 한 포지션을 다 팔게 됨)."""
+        for code, items in (seen_items or {}).items():
+            self.seen.setdefault(code, {k: int(v.get("open_t") or 0) for k, v in items.items()})
 
     def select(self, now: int) -> list:
         rows = self.api.leaderboard()
         if self.cfg.get("rank_source", "perp") == "perp":
-            return rerank_by_perp(self.api, rows, self.cfg)
-        return select_top(rows, self.cfg)
+            picked = rerank_by_perp(self.api, rows, self.cfg)
+        else:
+            picked = select_top(rows, self.cfg)
+        keep = {c["address"] for c in picked}
+        for a in list(self.seen):  # 명단에서 빠진 사람은 잊음(다시 들어오면 그때부터 새로 따라 함)
+            if a not in keep:
+                self.seen.pop(a)
+        return picked
 
     def trader_state(self, code: str) -> dict:
-        return self.api.clearinghouse_state(code)
+        st = self.api.clearinghouse_state(code)
+        t = self.clock()
+        first = code not in self.seen
+        known = self.seen.setdefault(code, {})
+        items = {}
+        for coin, p in st["positions"].items():
+            side = "long" if p["size"] > 0 else "short"
+            key = f"{coin}:{side}"
+            if key not in known:
+                known[key] = 0 if first else t
+            items[key] = {"inst": coin, "side": side, "lever": p.get("leverage") or 0.0,
+                          "notional": abs(p.get("value") or 0.0), "open_t": known[key], "size": p["size"]}
+        for k in list(known):  # 정리된 포지션은 지움(다시 열면 새 거래)
+            if k not in items:
+                known.pop(k)
+        st["items"] = items
+        return st
 
     def mids(self) -> dict:
         return self.api.all_mids()

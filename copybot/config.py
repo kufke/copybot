@@ -66,6 +66,9 @@ DEFAULTS = {
     "telegram_token": "",
     "telegram_chat_id": "",
     "telegram_api_url": "https://api.telegram.org",
+    "telegram_commands": True,  # False면 알림만 보냄(같은 봇으로 계좌를 여러 개 돌릴 때 하나만 명령어를 받음)
+    "telegram_prefix": "",  # 알림 앞에 붙일 계좌 이름. 예) "[하이퍼리퀴드] "
+    "telegram_chat_from": "",  # chat_id를 모르면 이 파일(다른 계좌의 telegram_state.json)에서 빌려 씀
     "notify_trades": True,
     "notify_every_hours": 6,
 

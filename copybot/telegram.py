@@ -25,8 +25,11 @@ HELP = (
 
 class TelegramBot:
     def __init__(self, token: str, chat_id: str = "", api_url: str = "https://api.telegram.org",
-                 outbox_path: str = "data/telegram_outbox.txt", timeout: float = 20.0):
+                 outbox_path: str = "data/telegram_outbox.txt", timeout: float = 20.0,
+                 prefix: str = "", listen: bool = True):
         self.token = (token or "").strip()
+        self.prefix = prefix  # 계좌가 여러 개일 때 어느 계좌 알림인지 앞에 붙임
+        self.listen = listen  # False면 보내기만(명령어는 다른 봇 프로그램이 받음: 같은 봇을 둘이 동시에 받으면 충돌)
         self.chat_id = str(chat_id or "").strip()
         self.api = api_url.rstrip("/")
         self.outbox = outbox_path
@@ -71,11 +74,12 @@ class TelegramBot:
             f.write(f"[{fmt_kst(now_ms(), True)}] {text}\n{'-' * 40}\n")
 
     def send(self, text: str) -> bool:
+        text = self.prefix + text
         self._log(text)
         if not self.enabled:
             print("[텔레그램 연습모드]\n" + text)
             return False
-        if not self.chat_id:
+        if not self.chat_id and self.listen:
             self.poll_commands(lambda *_: None)  # /start 보낸 사람 찾기
             if not self.chat_id:
                 print("[텔레그램] chat_id를 모릅니다. 봇에게 /start 를 먼저 보내주세요.")
@@ -93,7 +97,7 @@ class TelegramBot:
     def poll_commands(self, handler, wait_seconds: int = 0) -> int:
         """받은 메시지 중 명령어를 처리한다. handler(command, args) -> 답장 문자열.
         chat_id가 비어 있으면 처음 말을 건 사람을 주인으로 등록한다(그 외 사람은 무시)."""
-        if not self.enabled:
+        if not self.enabled or not self.listen:
             return 0
         try:
             ups = self._call("getUpdates", {"offset": self.offset, "timeout": wait_seconds},
