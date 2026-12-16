@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+data/cache/
+data/telegram_outbox.txt
+data/backtest_*/
+data/simulation/
+*.bak_*

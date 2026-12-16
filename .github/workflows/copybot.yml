@@ -1,0 +1,56 @@
+# GitHub에서 모의투자 봇을 거의 쉬지 않고 돌립니다.
+# 한 번 실행되면 5시간 50분 동안 3분마다 확인하며 따라 하고, 기록을 저장소(data 폴더)에 저장한 뒤 끝납니다.
+# 6시간마다 새로 시작되므로 하루 종일 이어집니다(교대 사이 몇 분 공백 가능).
+# STOP_AFTER 날짜가 지나면 자동으로 멈춥니다. 더 돌리려면 날짜만 바꾸면 됩니다.
+name: copybot
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"   # 6시간마다 시작(UTC 0·6·12·18시 = 한국 9·15·21·3시). GitHub 사정으로 몇 분 늦을 수 있음
+  workflow_dispatch: {}      # Actions 화면에서 손으로 시작하는 버튼
+  push:
+    branches: [main]
+    paths: [".github/workflows/copybot.yml"]   # 이 파일을 바꿔 올리면 바로 한 번 시작
+
+concurrency:
+  group: copybot
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  STOP_AFTER: "2026-12-30"   # 한국시간 이 날짜가 지나면 실행하지 않음(약 2주)
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - name: 종료 날짜 확인
+        id: gate
+        run: |
+          today=$(TZ=Asia/Seoul date +%Y-%m-%d)
+          if [[ "$today" > "$STOP_AFTER" ]]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "종료 날짜($STOP_AFTER)가 지나 실행하지 않습니다."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          python-version: "3.12"
+      - name: 모의투자 실행 (5시간 50분)
+        if: steps.gate.outputs.run == 'yes'
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python run.py live --config ${{ vars.COPYBOT_CONFIG || 'config_okx.json' }} --minutes 350
+      - name: 기록 저장
+        if: always() && steps.gate.outputs.run == 'yes'
+        run: |
+          git config user.name "copybot"
+          git config user.email "copybot@users.noreply.github.com"
+          for f in data/live_state.json data/equity.csv data/trades.csv data/telegram_state.json data/telegram_outbox.txt; do
+            [ -f "$f" ] && git add -f "$f"
+          done
+          git commit -m "모의투자 기록 $(date -u +%Y-%m-%dT%H:%MZ)" || echo "변경 없음"
+          git push || (git pull --rebase && git push)
