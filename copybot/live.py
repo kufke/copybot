@@ -46,6 +46,16 @@ class LiveRunner:
         self.bot.offset = max(self.bot.offset, self.state.get("tg_offset", 0))
         self.clock = clock or now_ms
         self.broker = PaperBroker.from_dict(self.state["broker"])
+        self.trend = None
+        self.broker_f = None  # 추세 필터 적용 계좌(비교용)
+        if cfg.get("trend_shadow"):
+            from .trend import TrendFilter
+            self.trend = TrendFilter(self.source, cfg)
+            bf = self.state.get("broker_filter")
+            self.broker_f = PaperBroker.from_dict(bf) if bf else PaperBroker(
+                cfg["initial_capital"], cfg["taker_fee"], cfg["slippage_bps"])
+            self.state.setdefault("curve_filter", [])
+            self.state.setdefault("filter_started", None)
         self.last_mids = self.state.get("last_mids", {})
 
     def _new_state(self) -> dict:
@@ -57,6 +67,8 @@ class LiveRunner:
     # ── 저장 ──
     def save(self) -> None:
         self.state["broker"] = self.broker.to_dict()
+        if self.broker_f is not None:
+            self.state["broker_filter"] = self.broker_f.to_dict()
         self.state["chat_id"] = self.bot.chat_id
         self.state["tg_offset"] = self.bot.offset
         self.state["last_mids"] = self.last_mids
@@ -94,6 +106,8 @@ class LiveRunner:
                 f"레버리지: {gross / eq if eq > 0 else 0:.2f}배, 포지션 {len(self.broker.positions)}개\n"
                 f"누적 수수료: {usd(self.broker.fees_paid)} / 매매 {self.broker.n_trades}회\n"
                 f"시작: {fmt_kst(started) if started else '-'}"
+                + (f"\n🛡 추세 필터 계좌: {usd(self.broker_f.equity(self.last_mids))} "
+                   f"({pct(self.broker_f.equity(self.last_mids) / init - 1)})" if self.broker_f is not None else "")
                 + ("\n⏸ 일시정지 중" if self.state.get("paused") else ""))
 
     def positions_text(self) -> str:
@@ -271,6 +285,13 @@ class LiveRunner:
             if self.broker.check_liquidation(mids):
                 self.bot.send("🚨 가상 계좌가 강제 청산되었습니다.")
 
+        # 3-2) 우리만의 안전장치: 추세 필터 적용 계좌(기존 계좌와 별개로 운영)
+        if self.broker_f is not None:
+            try:
+                self._run_filter(t, states, weights, mids, info)
+            except Exception as e:  # 필터 문제로 기본 계좌가 멈추면 안 됨
+                print("[추세 필터 오류]", e)
+
         # 4) 기록
         eq = self.broker.equity(mids)
         self.state["curve"].append([t, eq])
@@ -295,6 +316,38 @@ class LiveRunner:
         self.state["last_run"] = t
         self.save()
         return info
+
+    def _run_filter(self, t: int, states: dict, weights: dict, mids: dict, info: dict) -> None:
+        from .trend import apply_trend
+        cfg, bf = self.cfg, self.broker_f
+        if self.state.get("filter_started") is None:
+            self.state["filter_started"] = t
+        coins = {c for st in states.values() for c in st.get("positions", {})} | set(bf.positions)
+        trends = self.trend.trends(coins, mids, t)
+        info["trends"] = trends
+        eq = bf.equity(mids)
+        if not self.state.get("paused") and not bf.liquidated:
+            target = target_notionals(apply_trend(states, trends, cfg), weights, mids, eq, cfg)
+            orders = plan_trades(bf.sizes(), target, mids, eq, cfg)
+            fills = bf.execute(orders, mids, t)
+            info["trades_filter"] = fills
+            for f in fills:
+                append_csv(os.path.join(self.dir, "trades_filter.csv"),
+                           ["time_kst", "coin", "qty", "price", "fee", "realized", "trend"],
+                           [fmt_kst(t, True), f["coin"], f"{f['qty']:.6g}", f"{f['px']:.6g}",
+                            f"{f['fee']:.4f}", f"{f['realized']:.4f}", trends.get(f["coin"], 0)])
+            bf.check_liquidation(mids)
+        eqf = bf.equity(mids)
+        self.state["curve_filter"].append([t, eqf])
+        if len(self.state["curve_filter"]) > 20000:
+            self.state["curve_filter"] = self.state["curve_filter"][::2]
+        up = sum(1 for v in trends.values() if v > 0)
+        down = sum(1 for v in trends.values() if v < 0)
+        append_csv(os.path.join(self.dir, "equity_filter.csv"),
+                   ["time_kst", "equity", "positions", "gross_exposure", "fees_paid", "btc_trend", "coins_up", "coins_down"],
+                   [fmt_kst(t, True), f"{eqf:.2f}", len(bf.positions), f"{bf.gross_exposure(mids):.2f}",
+                    f"{bf.fees_paid:.2f}", trends.get(self.source.btc_symbol, 0), up, down])
+        info["equity_filter"] = eqf
 
     def loop(self, max_minutes: float | None = None) -> None:
         interval = self.cfg["interval_minutes"] * 60

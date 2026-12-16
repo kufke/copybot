@@ -29,5 +29,12 @@
   "notify_trader_moves": true,
   "reselect_every_hours": 0.5,
   "okx_rank_period": "today",
-  "copy_mode": "new_only"
+  "copy_mode": "new_only",
+  "trend_shadow": true,
+  "trend_ma_len": 20,
+  "trend_band": 0.005,
+  "trend_mult_agree": 1.5,
+  "trend_mult_neutral": 1.0,
+  "trend_mult_against": 0.5,
+  "trend_refresh_minutes": 30
 }

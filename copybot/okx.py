@@ -178,6 +178,12 @@ class OKXAPI:
         d = self._get("/api/v5/market/tickers", {"instType": inst_type}, market=True)
         return {x["instId"]: fnum(x.get("last")) for x in d if fnum(x.get("last")) > 0}
 
+    def recent_closes(self, inst_id: str, bar: str = "4H", limit: int = 40) -> list:
+        """최근 '완성된' 봉의 종가(오래된 순)."""
+        d = self._get("/api/v5/market/candles", {"instId": inst_id, "bar": bar, "limit": limit}, market=True)
+        rows = sorted((int(c[0]), fnum(c[4]), str(c[8]) if len(c) > 8 else "1") for c in d)
+        return [c for t, c, ok in rows if ok == "1"]
+
     def candles(self, inst_id: str, bar: str, start: int, end: int) -> list:
         """[(시각, 시가, 고가, 저가, 종가)] 오래된 순. history-candles는 최신부터 100개씩."""
         out, after = {}, end + 1

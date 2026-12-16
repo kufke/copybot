@@ -34,6 +34,8 @@ jobs:
           if [[ "$today" > "$STOP_AFTER" ]]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "종료 날짜($STOP_AFTER)가 지나 실행하지 않습니다."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
         if: steps.gate.outputs.run == 'yes'
+        with:
+          ref: main   # 항상 최신 기록부터 이어서(앞 실행이 저장한 기록 포함)
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.run == 'yes'
         with:
@@ -52,7 +54,7 @@ jobs:
         run: |
           git config user.name "copybot"
           git config user.email "copybot@users.noreply.github.com"
-          for f in data/live_state.json data/equity.csv data/trades.csv data/telegram_state.json data/telegram_outbox.txt; do
+          for f in data/live_state.json data/equity.csv data/trades.csv data/equity_filter.csv data/trades_filter.csv data/telegram_state.json data/telegram_outbox.txt; do
             [ -f "$f" ] && git add -f "$f"
           done
           git commit -m "모의투자 기록 $(date -u +%Y-%m-%dT%H:%MZ)" || echo "변경 없음"

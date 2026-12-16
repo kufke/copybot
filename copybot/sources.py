@@ -12,6 +12,12 @@ from .util import DAY_MS
 
 class HyperliquidSource:
     name = "하이퍼리퀴드"
+    btc_symbol = "BTC"
+
+    def closes_4h(self, coin: str, now: int) -> list:
+        h4 = 4 * 3_600_000
+        cs = self.api.candles(coin, "4h", now - 40 * h4, now)
+        return [c[4] for c in cs if c[0] + h4 <= now]  # 끝난 봉만
 
     def __init__(self, api, cfg: dict):
         self.api, self.cfg = api, cfg
@@ -71,6 +77,10 @@ def okx_positions(subpos: list, instruments: dict, crypto_only: bool = True) -> 
 
 class OKXSource:
     name = "OKX"
+    btc_symbol = "BTC-USDT-SWAP"
+
+    def closes_4h(self, coin: str, now: int) -> list:
+        return self.api.recent_closes(coin, "4H", 40)
 
     def __init__(self, api, cfg: dict, clock=None, log=print):
         self.api, self.cfg, self.log = api, cfg, log

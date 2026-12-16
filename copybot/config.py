@@ -49,6 +49,15 @@ DEFAULTS = {
     "okx_rank_period": "today",  # today: 오늘 새벽 1시부터 지금까지 수익 / 24h: 최근 24시간 어림
     "copy_mode": "mirror",  # mirror: 들고 있는 포지션 전부 / new_only: 따라 하기 시작한 뒤의 새 거래만
 
+    # ── 우리만의 안전장치: 추세 필터(별도 가상 계좌로 나란히 비교) ──
+    "trend_shadow": False,  # True면 '필터 적용 계좌'를 하나 더 운영
+    "trend_ma_len": 20,  # 4시간봉 20개 평균
+    "trend_band": 0.005,  # 평균보다 0.5% 넘게 위/아래여야 상승/하락
+    "trend_mult_agree": 1.5,  # 추세와 같은 방향 거래는 1.5배
+    "trend_mult_neutral": 1.0,
+    "trend_mult_against": 0.5,  # 반대 방향 거래는 0.5배
+    "trend_refresh_minutes": 30,  # 4시간봉을 다시 받는 간격
+
     # ── 실행 주기 ──
     "interval_minutes": 15,
     "reselect_every_hours": 24,  # 명단 교체 간격(24=하루 한 번, 1=매시간)
