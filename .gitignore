@@ -6,3 +6,5 @@ data/telegram_outbox.txt
 data/backtest_*/
 data/simulation/
 *.bak_*
+okx.json
+hl.json
