@@ -248,7 +248,7 @@ class LiveRunner:
             gone = [c for a, c in old.items() if a not in {x["address"] for x in picked}]
             info["list_in"], info["list_out"] = len(new), len(gone)
             top3 = ", ".join(f"{self._label(c)}({usd(c['pnl'], True)})" for c in picked[:3])
-            msg = f"🔄 {self.source.name} 금일 수익 상위 {len(picked)}명 갱신\n상위 3: {top3}"
+            msg = f"🔄 {self.source.name} {cfg.get('rank_label', '금일 수익 상위')} {len(picked)}명 갱신\n상위 3: {top3}"
             if old:
                 msg += (f"\n새로 들어옴 {len(new)}명" + (": " + ", ".join(self._label(c) for c in new[:5]) if new else "")
                         + f" / 빠짐 {len(gone)}명" + (": " + ", ".join(self._label(c) for c in gone[:5]) if gone else ""))

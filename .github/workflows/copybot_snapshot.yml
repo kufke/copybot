@@ -1,0 +1,51 @@
+# 매일 기록 저장(12/18): OKX 리드 트레이더 전체의 최근 7일 손익과 계좌 크기를 하루 한 번 저장합니다. 매매는 하지 않습니다.
+# 순위표에서 사라진 사람의 기록도 남겨서, 나중에 '살아남은 사람만 남는 문제' 없이 다시 시험하려는 것입니다.
+name: copybot-snapshot
+
+on:
+  schedule:
+    - cron: "30 17 * * *"   # 매일 UTC 17:30 = 한국 새벽 2시 30분(OKX 하루 손익이 새벽 1시에 끊긴 뒤)
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: [".github/workflows/copybot_snapshot.yml"]
+
+concurrency:
+  group: copybot-snapshot
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  STOP_AFTER: "2027-02-28"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 종료 날짜 확인
+        id: gate
+        run: |
+          today=$(TZ=Asia/Seoul date +%Y-%m-%d)
+          if [[ "$today" > "$STOP_AFTER" ]]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "종료 날짜($STOP_AFTER)가 지나 실행하지 않습니다."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          python-version: "3.12"
+      - name: 기록 받기
+        if: steps.gate.outputs.run == 'yes'
+        run: python run.py snapshot --config config_okx.json
+      - name: 기록 저장
+        if: steps.gate.outputs.run == 'yes'
+        run: |
+          git config user.name "copybot"
+          git config user.email "copybot@users.noreply.github.com"
+          git add -f data_snapshots
+          git commit -m "OKX 리드 트레이더 기록 $(TZ=Asia/Seoul date +%Y-%m-%d)" || echo "변경 없음"
+          git push || (git pull --rebase && git push)

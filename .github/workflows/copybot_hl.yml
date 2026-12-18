@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 env:
-  STOP_AFTER: "2026-12-30"
+  STOP_AFTER: "2027-02-28"
 
 jobs:
   run:

@@ -1,0 +1,64 @@
+# 네 번째 계좌(12/18): OKX 최근 30일 수익률 상위 35명 따라 하기(다른 계좌들과 따로, 동시에 돌아감).
+# 명단은 하루 한 번(새벽 2시) 갱신, 3분마다 새 거래 확인, 기록은 data_okx30 폴더.
+# 텔레그램은 알림만 보냅니다(앞에 [OKX 30일]). 명령어는 첫 번째 계좌 쪽 봇이 받습니다.
+name: copybot-okx30
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"   # 다른 계좌와 저장 시각이 겹치지 않게 15분 어긋나게
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: [".github/workflows/copybot_okx30.yml"]
+
+concurrency:
+  group: copybot-okx30
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  STOP_AFTER: "2027-02-28"
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - name: 종료 날짜 확인
+        id: gate
+        run: |
+          today=$(TZ=Asia/Seoul date +%Y-%m-%d)
+          if [[ "$today" > "$STOP_AFTER" ]]; then echo "run=no" >> "$GITHUB_OUTPUT"; echo "종료 날짜($STOP_AFTER)가 지나 실행하지 않습니다."; else echo "run=yes" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'yes'
+        with:
+          python-version: "3.12"
+      - name: OKX 연결 확인
+        if: steps.gate.outputs.run == 'yes'
+        run: python run.py check --config config_okx30.json
+      - name: 모의투자 실행 (5시간 50분)
+        if: steps.gate.outputs.run == 'yes'
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python run.py live --config config_okx30.json --minutes 350
+      - name: 기록 저장
+        if: always() && steps.gate.outputs.run == 'yes'
+        run: |
+          git config user.name "copybot"
+          git config user.email "copybot@users.noreply.github.com"
+          for f in data_okx30/live_state.json data_okx30/equity.csv data_okx30/trades.csv data_okx30/telegram_outbox.txt; do
+            [ -f "$f" ] && git add -f "$f"
+          done
+          git commit -m "OKX 30일 모의투자 기록 $(date -u +%Y-%m-%dT%H:%MZ)" || echo "변경 없음"
+          for i in 1 2 3 4 5; do
+            git push && break
+            git pull --rebase && git push && break
+            sleep $((i * 10))
+          done

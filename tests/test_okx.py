@@ -12,7 +12,7 @@ from copybot.config import DEFAULTS  # noqa: E402
 from copybot.live import LiveRunner  # noqa: E402
 from copybot.okx import OKXAPI  # noqa: E402
 from copybot.okx_backtest import OKXBacktester, OKXPositionPath, build_intervals  # noqa: E402
-from copybot.sources import OKXSource, okx_positions, okx_score_24h, okx_score_today  # noqa: E402
+from copybot.sources import OKXSource, okx_positions, okx_score_24h, okx_score_today, okx_score_window  # noqa: E402
 from copybot.telegram import TelegramBot  # noqa: E402
 from copybot.util import DAY_MS  # noqa: E402
 
@@ -193,6 +193,43 @@ class TestOKXRealtimeMode(unittest.TestCase):
         info = lr.run_once()
         self.assertTrue(info["reselected"])
         self.assertEqual((info["list_in"], info["list_out"]), (0, 0))
+
+
+class TestOKXWindowRanking(unittest.TestCase):
+    """네 번째 계좌: 최근 30일 수익률로 명단 고르기 (12/18)."""
+
+    def test_window_uses_only_finished_days(self):
+        day0 = 1_797_264_000_000  # 오늘 하루의 시작
+        rows = [(day0 - k * DAY_MS, 10.0, 0.01) for k in range(1, 41)] + [(day0, 999.0, 0.9)]
+        p, r, n = okx_score_window(rows, day0 + 3_600_000, 30)  # 오늘(아직 안 끝남)은 빼고 어제까지 30일
+        self.assertEqual(n, 30)
+        self.assertAlmostEqual(p, 300.0)
+        self.assertAlmostEqual(r, 0.30)
+        self.assertEqual(okx_score_window([], day0, 30), (0.0, 0.0, 0))
+
+    def test_select_by_30day_roi_skips_short_records_and_losers(self):
+        day0 = 1_797_264_000_000
+
+        class Fake30(FakeOKX):
+            def lead_traders(self, it="SWAP"):
+                return [dict(super().lead_traders(it)[0], code=c, name=f"t{c}", tradfi=False) for c in "ABCDE"]
+
+            def daily_pnl(self, code, it="SWAP", last_days=2):
+                self.asked = last_days
+                n = {"E": 10}.get(code, 40)  # E는 기록이 10일뿐
+                roi = {"A": 0.001, "B": 0.01, "C": -0.01, "D": 0.005, "E": 0.05}[code]
+                pnl = {"A": 900.0, "B": 10.0, "C": 5.0, "D": 50.0, "E": 50.0}[code]  # 어제 하루만 보면 A가 1등
+                return [(day0 - k * DAY_MS, pnl, roi) for k in range(1, n + 1)]
+
+            def current_subpositions(self, code, it="SWAP"):
+                return []
+
+        fake = Fake30(day0)
+        c = cfg(top_k=5, okx_rank_period="window", okx_rank_days=30, rank_by="roi")
+        picked = OKXSource(fake, c, log=lambda *a: None).select(day0 + 3_600_000)
+        self.assertEqual([x["address"] for x in picked], ["B", "D", "A"])  # C(손해), E(기록 부족) 제외
+        self.assertEqual(fake.asked, 3)  # 30일을 다 보려고 90일 기록을 받음
+        self.assertAlmostEqual(picked[0]["roi"], 0.30)
 
 
 if __name__ == "__main__":

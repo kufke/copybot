@@ -7,6 +7,7 @@
   python run.py live                  # 실시간 모의투자 시작(계속 실행, Ctrl+C로 종료)
   python run.py live --once           # 한 번만 실행(예약 실행용)
   python run.py status                # 현재 모의 계좌 상태 보기
+  python run.py snapshot --config config_okx.json   # OKX 리드 트레이더 전체 기록 하루치 저장(매매 없음)
   python run.py reset                 # 모의 계좌 처음부터 다시
   python run.py live --config config_okx.json   # OKX 리드 트레이더 따라 하기(5분 간격)
 """
@@ -30,7 +31,7 @@ from copybot.util import fmt_kst, now_ms  # noqa: E402
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="당일 수익 상위 트레이더 카피 모의투자")
-    ap.add_argument("command", choices=["check", "backtest", "live", "status", "reset"])
+    ap.add_argument("command", choices=["check", "backtest", "live", "status", "reset", "snapshot"])
     ap.add_argument("--config", default="config.json")
     ap.add_argument("--days", type=int, default=7, help="백테스트 기간(일, 최대 27)")
     ap.add_argument("--pool", type=int, default=300, help="백테스트 후보 인원")
@@ -86,6 +87,14 @@ def main(argv=None) -> int:
         if bot.enabled:
             bot.send("📈 " + text)
         return 0
+
+    if a.command == "snapshot":
+        from copybot.snapshot import okx_snapshot, save_snapshot
+        snap = okx_snapshot(api, cfg.get("okx_inst_type", "SWAP"))
+        path = save_snapshot(snap, cfg.get("snapshot_dir", "data_snapshots/okx"))
+        bad = sum("error" in x for x in snap["leads"])
+        print(f"저장: {path} (리드 트레이더 {len(snap['leads'])}명, 실패 {bad}명)")
+        return 0 if bad < len(snap["leads"]) else 1
 
     if a.command == "reset":
         p = os.path.join(cfg["data_dir"], "live_state.json")

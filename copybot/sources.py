@@ -92,6 +92,17 @@ def okx_score_today(pnl_rows: list, now: int) -> tuple:
     return 0.0, 0.0
 
 
+def okx_score_window(pnl_rows: list, now: int, days: int = 30) -> tuple:
+    """오늘(아직 안 끝난 날)을 빼고, 어제까지 끝난 최근 days일의 손익 합계와 손익률 합계, 그리고 기록이 있는 날 수.
+    예) days=30이면 어제부터 거꾸로 30일. 네 번째 계좌(30일 수익률로 고르기, 12/18)에서 씀."""
+    done = sorted(r for r in pnl_rows if r[0] + DAY_MS <= now)
+    if not done:
+        return 0.0, 0.0, 0
+    last = done[-1][0]
+    w = [r for r in done if r[0] > last - days * DAY_MS]
+    return sum(r[1] for r in w), sum(r[2] for r in w), len(w)
+
+
 def okx_positions(subpos: list, instruments: dict, crypto_only: bool = True) -> dict:
     """개별 거래(subposition)들을 코인별 보유 수량(+매수/−공매도, 코인 개수)으로 합친다.
     OKX 선물은 '계약' 단위라 계약 1개당 코인 수(ctVal)를 곱해야 한다. 예) BTC 1계약 = 0.01 BTC."""
@@ -127,17 +138,24 @@ class OKXSource:
         if cfg.get("crypto_only", True):
             leads = [x for x in leads if not x["tradfi"]]
         scored = []
+        period = cfg.get("okx_rank_period", "today")
+        days = int(cfg.get("okx_rank_days", 30))
+        key = cfg.get("rank_by", "pnl")
         for x in leads:
-            try:
-                rows = self.api.daily_pnl(x["code"], cfg.get("okx_inst_type", "SWAP"), 1)
+            try:  # 기간으로 고를 때는 그 기간을 다 보려고 90일 기록(last_days=3)을 받음
+                rows = self.api.daily_pnl(x["code"], cfg.get("okx_inst_type", "SWAP"), 3 if period == "window" else 1)
             except Exception as e:
                 self.log(f"[OKX] 손익 조회 실패 {x['name']}: {e}")
                 continue
-            if cfg.get("okx_rank_period", "today") == "today":
+            if period == "window":
+                p, r, n = okx_score_window(rows, now, days)
+                if n < days - 2:  # 기록이 기간보다 짧은 사람(새로 온 사람)은 뺌
+                    continue
+            elif period == "today":
                 p, r = okx_score_today(rows, now)
             else:
                 p, r = okx_score_24h(rows, now)
-            if p > 0:
+            if {"pnl": p, "roi": r}[key] > 0:
                 scored.append(dict(x, pnl=p, roi=r))
         scored.sort(key=lambda c: c[cfg.get("rank_by", "pnl")], reverse=True)
         picked = []

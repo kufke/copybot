@@ -20,7 +20,7 @@ permissions:
   contents: write
 
 env:
-  STOP_AFTER: "2026-12-30"   # 한국시간 이 날짜가 지나면 실행하지 않음(약 2주)
+  STOP_AFTER: "2027-02-28"   # 한국시간 이 날짜가 지나면 실행하지 않음(12/18 사용자 결정: 최소 2월 말까지)
 
 jobs:
   run:
