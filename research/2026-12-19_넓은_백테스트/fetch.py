@@ -12,7 +12,7 @@ from copybot.util import DAY_MS
 
 o = OKXAPI(req_per_sec=4, market_req_per_sec=8)
 BAR = os.environ.get('BAR', '5m')  # 시세 간격 (12/19 3차 뒤: 실제 계좌처럼 3분으로 다시 받음, BAR=3m)
-PRE = 'prices' if BAR == '5m' else f'prices{BAR}'
+PRE = os.environ.get('PRE') or ('prices' if BAR == '5m' else f'prices{BAR}')  # 앞쪽 30일 시세는 PRE=pre3m
 
 
 def load(p):
