@@ -68,6 +68,7 @@ def traits(daily: dict, intervals: list, S: int) -> dict:
         "pf": (pos / neg) if neg > 0 else (math.inf if pos > 0 else None),
         "share": (max(pn) / tot) if tot > 0 else None,
         "roi7": sum(daily[t][1] for t in days if t >= S - 7 * DAY_MS),
+        "n7": sum(1 for t in days if t >= S - 7 * DAY_MS),
         "lev": (sum(levs) / len(levs)) if len(opened) >= DEFAULTS["min_trades_lev"] and levs else None,
         "tpd": len(opened) / 30,
         "hold": _median_hold(opened, S),
@@ -100,6 +101,10 @@ def _a3(tr, cfg):
 
 
 def _a6(tr, cfg):
+    """a6_min_days가 있으면 최근 7일 기록이 그만큼 쌓인 사람에게만 적용 (기록 시작 직후 기간용, 12/19 20:42)."""
+    need = cfg.get("a6_min_days")
+    if need and tr["n7"] < need:
+        return True
     return tr["roi7"] > _c(cfg, "roi7_min")
 
 

@@ -445,3 +445,13 @@ class TestSharpe(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── 앞쪽 30일 확인 (사용자 동의 12/19 20:42): 기록이 9/21부터라 A6은 7일 기록이 쌓인 사람부터 ──
+class TestA6MinDays(unittest.TestCase):
+    def test_a6_waits_until_seven_days_of_record_when_asked(self):
+        T = {"new": {"invest": 1000.0, "daily": daily_from([-5.0, -5.0, 1.0]), "intervals": trades(10)}}
+        self.assertEqual(select_day(T, S, "day", {"filters": ("A6",)}, set()), [])            # 3일 합 −0.9% → A6에 걸림
+        self.assertEqual(select_day(T, S, "day", {"filters": ("A6",), "a6_min_days": 7}, set()), ["new"])
+        T["old"] = {"invest": 1000.0, "daily": daily_from([1.0] * 23 + [-5.0] * 6 + [1.0]), "intervals": trades(10)}
+        self.assertNotIn("old", select_day(T, S, "day", {"filters": ("A6",), "a6_min_days": 7}, set()))  # 7일 다 있으면 그대로 적용
