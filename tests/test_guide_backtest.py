@@ -272,5 +272,20 @@ class TestSafety(unittest.TestCase):
         self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.15, delta=0.003)
 
 
+class TestTraderCap(unittest.TestCase):
+    def test_trader_exposure_capped_at_one_times_invest(self):
+        # 투자금 1,000에 5,000어치(5배) 롱 → 상한 1배면 우리 노출은 0.1배 (없으면 0.5배)
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 50.0, S0 + 600_000, None, 10.0]])
+        capped = run({"a": a}, [S0], {"trader_cap": 1.0})
+        free = run({"a": a}, [S0], {})
+        self.assertAlmostEqual(exposure_at(capped, S0 + DAY_MS - STEP), 0.1, delta=0.003)
+        self.assertAlmostEqual(exposure_at(free, S0 + DAY_MS - STEP), 0.5, delta=0.005)
+
+    def test_trader_cap_keeps_small_positions_unchanged(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 5.0, S0 + 600_000, None, 10.0]])  # 0.5배
+        res = run({"a": a}, [S0], {"trader_cap": 1.0})
+        self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.05, delta=0.003)
+
+
 if __name__ == "__main__":
     unittest.main()

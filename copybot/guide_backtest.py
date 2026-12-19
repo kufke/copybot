@@ -214,7 +214,8 @@ def _is_open(iv, t):
 def simulate(data: dict, prices: dict, cfg: dict) -> dict:
     """날마다 고르고, step_ms마다 따라 한다. 새 거래만 따라 함(명단에 들어온 뒤 연 거래).
     follow='cut': 명단에서 빠지면 그 사람 몫을 바로 정리.
-    follow='track': 빠진 사람이 따라 산 거래는 그 사람이 닫을 때까지 유지하고, 그동안 자리 하나를 차지."""
+    follow='track': 빠진 사람이 따라 산 거래는 그 사람이 닫을 때까지 유지하고, 그동안 자리 하나를 차지.
+    trader_cap: 한 사람의 포지션 합이 투자금의 몇 배를 넘으면 그 배수로 줄여 따라 함 (None이면 상한 없음)."""
     c = dict(SIM)
     c.update(cfg)
     T, days, step = data["traders"], data["days"], int(c["step_ms"])
@@ -265,6 +266,7 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
                 live.append(elig[ptr][1:])
                 ptr += 1
             live = [x for x in live if x[1][4] is None or x[1][4] > t]
+            per = {}
             for code, iv in live:
                 inv = T[code]["invest"]
                 p = _price(prices, iv[1], t)
@@ -279,7 +281,13 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
                         stopped.add(key)
                         continue
                 m = 1.0 if tr == 0 else (1.5 if (iv[2] > 0) == (tr > 0) else 0.5)
-                ex[iv[1]] = ex.get(iv[1], 0.0) + w * iv[2] * p / inv * m
+                per.setdefault(code, []).append((iv[1], iv[2] * p / inv, m))
+            tcap = c.get("trader_cap")
+            for code, items in per.items():
+                g = sum(abs(v) for _, v, _ in items)  # 이 사람의 포지션 합 ÷ 투자금
+                k = tcap / g if tcap and g > tcap else 1.0  # 한 사람 노출 상한
+                for inst, v, m in items:
+                    ex[inst] = ex.get(inst, 0.0) + w * v * m * k
             cap_c = float(c["max_coin_leverage"])
             ex = {k: max(-cap_c, min(cap_c, v)) for k, v in ex.items()}
             gross, cap = sum(abs(v) for v in ex.values()), float(c["max_total_leverage"])
