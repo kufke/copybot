@@ -4,7 +4,7 @@
 - A6 문턱: 같은 방법(30일 수익률이 플러스인 트레이더×창의 최근 7일 손익률, 낮은 쪽 20%)으로 다시 계산
 - 한 사람 노출 상한 1배 (한 사람의 포지션 합이 투자금의 1배를 넘으면 1배로 줄여 따라 함)
 - 고르는 기준은 1번과 3번만 (2번은 사용자 결정으로 뺌) × 바로 정리·끝까지 추적 = 4가지 조합, 누적 시험 17번
-- 비교 기준(지금 방식, 30일 계좌 방식)은 실제 계좌 방식 그대로 (OKX 손익률, 노출 상한 없음)"""
+- 비교 기준(OKX 기본 방식, 30일 계좌 방식)은 실제 계좌 방식 그대로 (OKX 손익률, 노출 상한 없음)"""
 import importlib.util, json, os, sys, time
 import numpy as np
 sys.path.insert(0, os.path.abspath('../..'))
@@ -48,14 +48,14 @@ def main():
     d1 = {'traders': T, 'days': days, 'btc_daily': btc}
     d2 = {'traders': T2, 'days': days, 'btc_daily': btc}
     lines.append('[비교 기준 — 1차와 같음]')
-    base = go('지금 방식', d1, {'basis': 'base_now', 'slot': None})
+    base = go('OKX 기본 방식', d1, {'basis': 'base_now', 'slot': None})
     go('30일 계좌 방식', d1, {'basis': 'base_30', 'slot': None})
     lines.append('[2차 조합 4가지] 수익률=손익÷투자금, 한 사람 노출 상한 1배')
     names = {'day': '1번 전날 수익률', 'sharpe30': '3번 평균÷흔들림'}
     for b in ('day', 'sharpe30'):
         for f, fn in (('cut', '바로 정리'), ('track', '끝까지 추적')):
             r = go(f"{names[b]}·{fn}", d2, {'basis': b, 'follow': f, 'trader_cap': 1.0, 'roi7_min': thr})
-            lines.append(f"  → {'통과' if run.better(r, base) else '탈락'} (지금 방식과 비교)")
+            lines.append(f"  → {'통과' if run.better(r, base) else '탈락'} (OKX 기본 방식과 비교)")
     lines.append('누적 시험 횟수: 17번 (1차 13 + 2차 4)')
     open('결과_2차.txt', 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
     json.dump(R, open('결과_2차.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)

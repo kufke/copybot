@@ -63,9 +63,9 @@ def main():
         return r
 
     lines.append('[비교 기준]')
-    go('지금 방식', {'basis': 'base_now', 'slot': None})
+    go('OKX 기본 방식', {'basis': 'base_now', 'slot': None})
     go('30일 계좌 방식', {'basis': 'base_30', 'slot': None})
-    lines.append('[조합 6가지] 통과 조건은 "지금 방식"과 비교')
+    lines.append('[조합 6가지] 통과 조건은 "OKX 기본 방식"과 비교')
     names = {'day': '1번 전날 수익률', 'roi30': '2번 30일 수익률', 'sharpe30': '3번 평균÷흔들림'}
     combos = {}
     for b in ('day', 'roi30', 'sharpe30'):
@@ -73,7 +73,7 @@ def main():
             n = f"{names[b]}·{fn}"
             combos[n] = ({'basis': b, 'follow': f}, go(n, {'basis': b, 'follow': f}))
     for n, (_, r) in combos.items():
-        lines.append(f"  {n}: {'통과' if better(r, R['지금 방식']) else '탈락'} (30일 계좌 방식과 비교: {'통과' if better(r, R['30일 계좌 방식']) else '탈락'})")
+        lines.append(f"  {n}: {'통과' if better(r, R['OKX 기본 방식']) else '탈락'} (30일 계좌 방식과 비교: {'통과' if better(r, R['30일 계좌 방식']) else '탈락'})")
     key = lambda kv: kv[1][1]['ret'] / kv[1][1]['mdd'] if kv[1][1]['mdd'] > 0 else kv[1][1]['ret'] * 1e6
     best_name, (best_cfg, best) = max(combos.items(), key=key)
     lines.append(f"[안전장치 7가지] '{best_name}' 위에 하나씩 얹음 (수익률 ÷ 최대 낙폭이 가장 큰 조합). 통과 조건은 이 조합과 비교")

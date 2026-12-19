@@ -3,7 +3,7 @@
 - 금일 손익 = 그날 새벽 1시(OKX 하루 시작)부터 그 시각까지 트레이더 거래의 가격 변화 (수수료·펀딩비 없음, 3분봉 시가)
 - 30분마다 다시 고름. 명단이 비면(새벽 1시 초기화 직후 등) 실제 계좌처럼 확인할 때마다 다시 고름
 - 확인 간격 3분 (실제 계좌와 같음), 지난 거래 공개 84명, 투자금은 오늘 값, 지난 거래 6,000건 한도
-돌릴 것 (돌리기 전에 사용자에게 알림): 지금 방식(비교 기준, 금일 번 금액 상위 35명) / + 한 사람 노출 상한 / + C1 / + C2 /
+돌릴 것 (돌리기 전에 사용자에게 알림): OKX 기본 방식(비교 기준, 금일 번 금액 상위 35명) / + 한 사람 노출 상한 / + C1 / + C2 /
 금일 수익률 기준(금일 손익÷투자금 상위 30 → A4·A5 → 최대 10명, 10분의 1, 바로 정리, 노출 상한 1배). 시험 4번, 누적 24번.
 참고(시험 아님): 30일 계좌 방식을 3분 간격으로 다시, 하루 시간대별(6시간씩) 손익."""
 import gzip, importlib.util, json, os, sys
@@ -54,19 +54,19 @@ def main():
         return r
 
     lines.append('[비교 기준]')
-    base = go('지금 방식 (금일 금액, 30분마다)', {'basis': 'intraday_amt', 'slot': None})
+    base = go('OKX 기본 방식 (금일 금액, 30분마다)', {'basis': 'intraday_amt', 'slot': None})
     go('30일 계좌 방식 (참고)', {'basis': 'base_30', 'slot': None})
-    lines.append('[시험 4번] 통과 조건은 지금 방식과 비교')
-    tests = {'지금 방식 + 한 사람 노출 상한 1배': {'basis': 'intraday_amt', 'slot': None, 'trader_cap': 1.0},
-             '지금 방식 + C1 큰 추세': {'basis': 'intraday_amt', 'slot': None, 'C1': True},
-             '지금 방식 + C2 흔들림 맞춤': {'basis': 'intraday_amt', 'slot': None, 'C2': True},
+    lines.append('[시험 4번] 통과 조건은 OKX 기본 방식과 비교')
+    tests = {'OKX 기본 방식 + 한 사람 노출 상한 1배': {'basis': 'intraday_amt', 'slot': None, 'trader_cap': 1.0},
+             'OKX 기본 방식 + C1 큰 추세': {'basis': 'intraday_amt', 'slot': None, 'C1': True},
+             'OKX 기본 방식 + C2 흔들림 맞춤': {'basis': 'intraday_amt', 'slot': None, 'C2': True},
              '금일 수익률 기준 (바로 정리)': {'basis': 'intraday_roi', 'trader_cap': 1.0}}
     for n, cfg in tests.items():
         lines.append(f"  → {'통과' if run.better(go(n, cfg), base) else '탈락'}")
     lines.append('누적 시험 횟수: 24번 (1~3차 20 + 4차 4)')
     lines.append('')
     lines.append('[참고] 하루 시간대별로 번 돈 (한국시간)')
-    for n in ('지금 방식 (금일 금액, 30분마다)', '금일 수익률 기준 (바로 정리)'):
+    for n in ('OKX 기본 방식 (금일 금액, 30분마다)', '금일 수익률 기준 (바로 정리)'):
         lines.append(f"  {n}: " + ', '.join(f"{k} {v:+.0f}" for k, v in B[n].items()))
     open('결과_4차.txt', 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
     json.dump({'metrics': R, 'blocks': B}, open('결과_4차.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
