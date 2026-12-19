@@ -246,34 +246,40 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
         n_active.append(len(active))
         w = slot if slot else (1.0 / len(active) if active else 0.0)
         end = S + DAY_MS
-        cand = {code: [iv for iv in T[code]["intervals"] if iv[3] < end and (iv[4] is None or iv[4] > S)]
-                for code in set(active) | set(linger)}
+        # 오늘 따라갈 수 있는 거래(새 거래만 + 끝까지 추적 중인 거래)를 연 시각 순서로
+        elig = []
+        for code in set(active) | set(linger):
+            if T[code].get("invest", 0.0) <= 0:
+                continue
+            since, lids = active.get(code), linger.get(code, ())
+            for iv in T[code]["intervals"]:
+                if iv[3] < end and (iv[4] is None or iv[4] > S) and \
+                        ((since is not None and iv[3] >= since) or iv[0] in lids):
+                    elig.append((iv[3], code, iv))
+        elig.sort(key=lambda x: x[0])
+        ptr, live = 0, []
         for t in range(S, end, step):
             ex = {}
             tr = trend_mult(closes, _price(prices, "BTC-USDT-SWAP", t)) if c.get("C1") else 0
-            for code, ivs in cand.items():
-                inv = T[code].get("invest", 0.0)
-                if inv <= 0:
+            while ptr < len(elig) and elig[ptr][0] <= t:
+                live.append(elig[ptr][1:])
+                ptr += 1
+            live = [x for x in live if x[1][4] is None or x[1][4] > t]
+            for code, iv in live:
+                inv = T[code]["invest"]
+                p = _price(prices, iv[1], t)
+                if p is None:
                     continue
-                since, lids = active.get(code), linger.get(code, ())
-                for iv in ivs:
-                    if not _is_open(iv, t):
+                key = (code, iv[0])
+                if key in stopped:
+                    continue
+                if c.get("B3"):  # 우리가 산 가격보다 5% 불리하면 그 거래는 닫고 다시 사지 않음
+                    e = entry.setdefault(key, p)
+                    if (1 if iv[2] > 0 else -1) * (p / e - 1) <= -0.05:
+                        stopped.add(key)
                         continue
-                    if not ((since is not None and iv[3] >= since) or iv[0] in lids):
-                        continue
-                    p = _price(prices, iv[1], t)
-                    if p is None:
-                        continue
-                    key = (code, iv[0])
-                    if key in stopped:
-                        continue
-                    if c.get("B3"):  # 우리가 산 가격보다 5% 불리하면 그 거래는 닫고 다시 사지 않음
-                        e = entry.setdefault(key, p)
-                        if (1 if iv[2] > 0 else -1) * (p / e - 1) <= -0.05:
-                            stopped.add(key)
-                            continue
-                    m = 1.0 if tr == 0 else (1.5 if (iv[2] > 0) == (tr > 0) else 0.5)
-                    ex[iv[1]] = ex.get(iv[1], 0.0) + w * iv[2] * p / inv * m
+                m = 1.0 if tr == 0 else (1.5 if (iv[2] > 0) == (tr > 0) else 0.5)
+                ex[iv[1]] = ex.get(iv[1], 0.0) + w * iv[2] * p / inv * m
             cap_c = float(c["max_coin_leverage"])
             ex = {k: max(-cap_c, min(cap_c, v)) for k, v in ex.items()}
             gross, cap = sum(abs(v) for v in ex.values()), float(c["max_total_leverage"])
