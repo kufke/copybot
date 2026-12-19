@@ -7,7 +7,8 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from copybot.guide_backtest import Guards, only_reduce, select_day, simulate, today_pnl, traits, trend_mult, vol_scale  # noqa: E402
+from copybot.guide_backtest import (Guards, daily_returns, only_reduce, select_day, sharpe, simulate,  # noqa: E402
+                                    today_pnl, traits, trend_mult, vol_scale)
 from copybot.util import DAY_MS  # noqa: E402
 
 S = 100 * DAY_MS  # 고르는 날의 시작
@@ -365,6 +366,81 @@ class TestA5Holding(unittest.TestCase):
     def test_old_count_rule_still_available_for_past_runs(self):
         T = {"fast": {"invest": 1000.0, "daily": daily_from([10.0] * 30), "intervals": self._iv(2.5)}}
         self.assertEqual(select_day(T, S, "day", {"a5_mode": "count"}, set()), ["fast"])
+
+
+# ── 새 틀 (사용자 결정 12/19 19:24): 거르기를 켜고 끄기, 전날 기준도 30분마다, 살아남은 전부 똑같이 나누기 ──
+class TestFiltersSetting(unittest.TestCase):
+    setUp = TestSelectDay.setUp
+
+    def test_only_chosen_filters_apply(self):
+        got = select_day(self.T, S, "sharpe30", {"max_n": None, "filters": ("A6",)}, set())
+        self.assertIn("highlev", got)    # A4 꺼짐
+        self.assertIn("scalper", got)    # A5 꺼짐
+        self.assertNotIn("slump", got)   # A6 켜짐
+        self.assertNotIn("small", got)   # 투자금 1,000 미만은 늘 제외
+
+    def test_no_filters_keeps_everyone_in_top_group(self):
+        got = select_day(self.T, S, "sharpe30", {"max_n": None, "filters": ()}, set())
+        self.assertEqual(set(got), {"good", "highlev", "scalper", "lumpy", "slump"})
+
+
+class TestIntradayFiltersSetting(unittest.TestCase):
+    _case = TestIntraday._case
+
+    def test_intraday_uses_chosen_filters(self):
+        T, prices = self._case()
+        T["c"] = trader({}, extra=[["cx", "X-USDT-SWAP", 10.0, S0 - H, None, 70.0]] +
+                        [[f"h{i}", BTC, 0.01, S0 - (30 - i) * DAY_MS + H, S0 - (30 - i) * DAY_MS + 5 * H, 100.0] for i in range(30)],
+                        invest=10.0)  # 레버리지 100배라 A4를 켜면 빠짐
+        cfg = {"basis": "intraday_roi", "min_invest": 10.0, "step_ms": M3}
+        off = run(T, [S0], dict(cfg, filters=()), prices)
+        on = run(T, [S0], dict(cfg, filters=("A4",)), prices)
+        late = lambda res: [v for t, v in res["picks"] if t >= S0 + 11 * H][0]
+        self.assertIn("c", late(off))
+        self.assertNotIn("c", late(on))
+
+
+class TestDayReselect(unittest.TestCase):
+    def test_day_basis_rechecks_every_30_minutes_when_asked(self):
+        a = trader({S0 - DAY_MS: 10.0})
+        once = run({"a": a}, [S0], {"step_ms": M3}, path_prices({BTC: lambda t: 100.0}))
+        often = run({"a": a}, [S0], {"step_ms": M3, "reselect_day": True}, path_prices({BTC: lambda t: 100.0}))
+        self.assertEqual(len(once["picks"]), 1)
+        self.assertEqual(len(often["picks"]), 48)
+
+    def test_track_slot_freed_mid_day_is_refilled_at_next_check(self):
+        S1 = S0 + DAY_MS
+        a = trader({S0 - DAY_MS: 10.0, S0: -5.0}, extra=[["a1", BTC, 10.0, S0 + H, S1 + 6 * H, 10.0]])
+        b = trader({S0 - DAY_MS: -5.0, S0: 20.0}, extra=[["b1", "ETH-USDT-SWAP", 10.0, S1 + 8 * H, None, 10.0]])
+        prices = path_prices({BTC: lambda t: 100.0, "ETH-USDT-SWAP": lambda t: 100.0}, days=3)
+        cfg = {"follow": "track", "max_n": 1, "step_ms": M3}
+        daily = run({"a": a, "b": b}, [S0, S1], cfg, prices)
+        often = run({"a": a, "b": b}, [S0, S1], dict(cfg, reselect_day=True), prices)
+        self.assertAlmostEqual(exposure_at(daily, S1 + 9 * H), 0.0)                 # 자리는 다음 날에야 남
+        self.assertAlmostEqual(exposure_at(often, S1 + 9 * H), 0.1, delta=0.003)   # a1이 닫힌 뒤 30분 안에 b가 들어옴
+
+
+class TestEqualSplit(unittest.TestCase):
+    def test_tracked_trader_counts_as_a_seat_when_splitting_equally(self):
+        S1 = S0 + DAY_MS
+        a = trader({S0 - DAY_MS: 10.0, S0: -5.0}, extra=[["a1", BTC, 10.0, S0 + H, S1 + 6 * H, 10.0]])
+        b = trader({S0 - DAY_MS: -5.0, S0: 20.0}, extra=[["b1", "ETH-USDT-SWAP", 10.0, S1 + 2 * H, None, 10.0]])
+        prices = flat_prices((BTC, "ETH-USDT-SWAP"))
+        res = run({"a": a, "b": b}, [S0, S1], {"follow": "track", "max_n": None, "slot": None}, prices)
+        # 둘째 날 3시간: b(명단)와 a(끝까지 추적 중)가 자리를 하나씩 → 한 사람 2분의 1씩, 각자 투자금의 1배 → 합 1배
+        self.assertAlmostEqual(exposure_at(res, S1 + 3 * H), 1.0, delta=0.01)
+
+
+class TestSharpe(unittest.TestCase):
+    def test_daily_returns_use_day_starts_and_sharpe_is_mean_over_swing(self):
+        days = [0, DAY_MS, 2 * DAY_MS]
+        curve = [(0, 10000.0), (DAY_MS // 2, 10500.0), (DAY_MS, 11000.0), (2 * DAY_MS, 9900.0), (3 * DAY_MS - 1, 10890.0)]
+        rets = daily_returns(curve, days, 10000.0)
+        self.assertEqual([round(r, 4) for r in rets], [0.1, -0.1, 0.1])
+        m = (0.1 - 0.1 + 0.1) / 3
+        sd = (((0.1 - m) ** 2 * 2 + (-0.1 - m) ** 2) / 3) ** 0.5
+        self.assertAlmostEqual(sharpe(rets), m / sd)
+        self.assertEqual(sharpe([0.0, 0.0]), 0.0)
 
 
 if __name__ == "__main__":

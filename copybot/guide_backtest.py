@@ -103,6 +103,15 @@ def _a6(tr, cfg):
     return tr["roi7"] > _c(cfg, "roi7_min")
 
 
+FILTERS = {"A3": _a3, "A4": _a4, "A5": _a5, "A6": _a6}
+
+
+def _filters(cfg: dict, default: tuple) -> tuple:
+    """cfg["filters"](예: ("A4", "A6"))가 있으면 그 거르기만 쓴다 (새 틀, 사용자 결정 12/19 19:24). 없으면 기준마다 정한 기본."""
+    names = cfg.get("filters")
+    return default if names is None else tuple(FILTERS[n] for n in names)
+
+
 # 기준마다: (점수 이름, 30일 기록이 필요한가, 거르기 목록)
 BASES = {
     "day": ("roi1", False, (_a4, _a5)),
@@ -117,6 +126,7 @@ def select_day(traders: dict, S: int, basis: str, cfg: dict, exclude: set) -> li
     """S 날에 따라 할 사람(순위 순서). 점수 0보다 큰 사람 중 상위 pool명을 후보로 보고, 거르기를 통과한 사람만 남긴다.
     비교 기준(base_*)은 거르기 없이 상위 base_top명."""
     key, need_days, filters = BASES[basis]
+    filters = _filters(cfg, filters)
     scored = []
     for code, t in traders.items():
         if code in exclude or t.get("invest", 0.0) < _c(cfg, "min_invest"):
@@ -167,7 +177,8 @@ def select_intraday(traders: dict, t: int, D: int, basis: str, cfg: dict, prices
     scored.sort(key=lambda x: (-x[0], x[1]))
     if basis == "intraday_amt":
         return [c for _, c in scored[: _c(cfg, "base_top")]]
-    out = [c for _, c in scored[: _c(cfg, "pool")] if _a4(day_tr[c], cfg) and _a5(day_tr[c], cfg)]
+    fs = _filters(cfg, (_a4, _a5))
+    out = [c for _, c in scored[: _c(cfg, "pool")] if all(f(day_tr[c], cfg) for f in fs)]
     n = _c(cfg, "max_n")
     return out[:n] if n else out
 
@@ -264,7 +275,9 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
     """날마다 고르고, step_ms마다 따라 한다. 새 거래만 따라 함(명단에 들어온 뒤 연 거래).
     follow='cut': 명단에서 빠지면 그 사람 몫을 바로 정리.
     follow='track': 빠진 사람이 따라 산 거래는 그 사람이 닫을 때까지 유지하고, 그동안 자리 하나를 차지.
-    trader_cap: 한 사람의 포지션 합이 투자금의 몇 배를 넘으면 그 배수로 줄여 따라 함 (None이면 상한 없음)."""
+    trader_cap: 한 사람의 포지션 합이 투자금의 몇 배를 넘으면 그 배수로 줄여 따라 함 (None이면 상한 없음).
+    reselect_day: 전날 기준('day')도 reselect_ms마다 다시 고름 (새 틀 12/19). 명단은 그날 내내 같고, 끝까지 추적에서 빈 자리가 빨리 참.
+    slot=None(똑같이 나누기)이면 끝까지 추적 중인 사람도 자리 하나로 센다."""
     c = dict(SIM)
     c.update(cfg)
     T, days, step = data["traders"], data["days"], int(c["step_ms"])
@@ -280,6 +293,7 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
     if basis == "intraday_amt":
         limit = None
     pick_every = int(c.get("reselect_ms", 30 * 60_000))
+    often = intraday or (bool(c.get("reselect_day")) and basis == "day")
     picks = []
     st = {"elig": [], "ptr": 0, "live": [], "w": 0.0}
     for S in days:
@@ -289,13 +303,16 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
         day_ivs = {code: [iv for iv in t["intervals"] if iv[3] < end and (iv[4] is None or iv[4] > S)]
                    for code, t in T.items()} if intraday else None
         day_tr = {code: traits(t["daily"], t["intervals"], S) for code, t in T.items()} if intraday else None
+        day_sel = None
 
         def pick(now):
-            nonlocal active, linger
+            nonlocal active, linger, day_sel
             if intraday:
                 sel = select_intraday(T, now, S, basis, c, prices, day_ivs, day_tr)
             else:
-                sel = select_day(T, S, basis, c, set())
+                if day_sel is None:  # 그날 시작 전 자료만 쓰므로 하루 동안 같음
+                    day_sel = select_day(T, S, basis, c, set())
+                sel = day_sel
             if follow == "track":
                 for code, since in active.items():
                     if code not in sel:
@@ -321,14 +338,15 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
                             ((since is not None and iv[3] >= since) or iv[0] in lids):
                         elig.append((iv[3], code, iv))
             elig.sort(key=lambda x: x[0])
-            st.update(elig=elig, ptr=0, live=[], w=slot if slot else (1.0 / len(active) if active else 0.0))
+            seats = len(active) + sum(1 for k in linger if k not in active)
+            st.update(elig=elig, ptr=0, live=[], w=slot if slot else (1.0 / seats if seats else 0.0))
 
         counts, next_pick = [], S
         for t in range(S, end, step):
             if t >= next_pick or (intraday and not active):
                 pick(t)
                 counts.append(len(active))
-                next_pick = t + pick_every if intraday else end
+                next_pick = t + pick_every if often else end
             ex = {}
             tr = trend_mult(closes, _price(prices, "BTC-USDT-SWAP", t)) if c.get("C1") else 0
             elig, w = st["elig"], st["w"]
@@ -395,11 +413,25 @@ def metrics(curve: list, expo: list, broker, n_active: list, days: list, cap0: f
     for _, e in curve:
         peak = max(peak, e)
         mdd = max(mdd, 1 - e / peak if peak > 0 else 0.0)
-    at = dict(curve)
-    marks = [cap0] + [at[S] for S in days[1:] if S in at] + [curve[-1][1]]
-    rets = [b / a - 1 for a, b in zip(marks, marks[1:]) if a > 0]
+    rets = daily_returns(curve, days, cap0)
     m = sum(rets) / len(rets) if rets else 0.0
     sd = math.sqrt(sum((r - m) ** 2 for r in rets) / len(rets)) if rets else 0.0
     return {"ret": curve[-1][1] / cap0 - 1, "mdd": mdd, "daily_std": sd, "fees": broker.fees_paid,
             "fills": broker.n_trades, "avg_exposure": sum(x for _, x in expo) / len(expo),
             "avg_n": sum(n_active) / len(n_active), "zero_days": sum(1 for n in n_active if n == 0)}
+
+
+def daily_returns(curve: list, days: list, cap0: float) -> list:
+    """하루마다(그날 시작 → 다음 날 시작) 계좌 수익률. 마지막 날은 기록의 끝까지."""
+    at = dict(curve)
+    marks = [cap0] + [at[S] for S in days[1:] if S in at] + [curve[-1][1]]
+    return [b / a - 1 for a, b in zip(marks, marks[1:]) if a > 0]
+
+
+def sharpe(rets: list) -> float:
+    """샤프 점수 = 하루 평균 수익률 ÷ 하루 수익률의 흔들림(표준편차). 흔들림이 0이면 0 (판정 기준, 사용자 동의 12/19)."""
+    if not rets:
+        return 0.0
+    m = sum(rets) / len(rets)
+    sd = math.sqrt(sum((r - m) ** 2 for r in rets) / len(rets))
+    return m / sd if sd > 0 else 0.0
