@@ -3,6 +3,8 @@
 질문: 사용자와 정한 투자 지침(고르는 기준 3가지 × 빠진 사람 처리 2가지, 안전장치 7개)대로 지난 기록을 따라 했다면 어땠을까?
 스펙: `../2026-12-18_투자지침_후보/README.md`, 작업 계획: `../../docs/superpowers/plans/2026-12-19-broad-backtest.md`, 계산 코드: `../../copybot/guide_backtest.py`
 
+> 이 시험 뒤의 결정 (사용자 12/19): 2번 기준(30일 수익률)은 뺌. C1·C2는 '가감장치'로 부름.
+
 ## 실행
 1. `python fetch.py traders` (약 5분): OKX 코인 선물 리드 트레이더의 90일 하루 손익, 투자금, 지난 거래, 열린 거래 → `data.json.gz`
 2. `python run.py window`로 기간을 보고 `python fetch.py prices 시작 끝 K 3` (K = 0, 1, 2 동시에, 약 20분) → `python fetch.py merge 시작 끝 3`
