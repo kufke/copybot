@@ -122,6 +122,41 @@ def select_day(traders: dict, S: int, basis: str, cfg: dict, exclude: set) -> li
     return out[:n] if n else out
 
 
+
+def today_pnl(ivs: list, t: int, D: int, prices: dict) -> float:
+    """그날 시작(D, 한국시간 새벽 1시)부터 t까지 이 사람 거래의 가격 변화로 계산한 손익 (수수료·펀딩비 없음).
+    D 전에 열었으면 D의 가격부터, t 전에 닫았으면 닫은 때의 가격까지 센다."""
+    tot = 0.0
+    for iv in ivs:
+        if iv[3] >= t or (iv[4] is not None and iv[4] <= D):
+            continue
+        pa = _price(prices, iv[1], max(iv[3], D))
+        pb = _price(prices, iv[1], t if iv[4] is None or iv[4] > t else iv[4])
+        if pa is not None and pb is not None:
+            tot += iv[2] * (pb - pa)
+    return tot
+
+
+def select_intraday(traders: dict, t: int, D: int, basis: str, cfg: dict, prices: dict,
+                    day_ivs: dict, day_tr: dict) -> list:
+    """금일 기준: 'intraday_amt'(금일 번 금액 상위 base_top명, 실제 OKX 기본 계좌 흉내),
+    'intraday_roi'(금일 손익 ÷ 투자금 상위 pool명 → A4·A5 → 최대 max_n명). A4·A5는 그날 시작 전 30일로 잼."""
+    scored = []
+    for code, tt in traders.items():
+        inv = tt.get("invest", 0.0)
+        if inv < _c(cfg, "min_invest"):
+            continue
+        p = today_pnl(day_ivs.get(code, ()), t, D, prices)
+        sc = p if basis == "intraday_amt" else p / inv
+        if sc > 0:
+            scored.append((sc, code))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    if basis == "intraday_amt":
+        return [c for _, c in scored[: _c(cfg, "base_top")]]
+    out = [c for _, c in scored[: _c(cfg, "pool")] if _a4(day_tr[c], cfg) and _a5(day_tr[c], cfg)]
+    n = _c(cfg, "max_n")
+    return out[:n] if n else out
+
 # ── 안전장치 ──
 HOUR_MS = 3_600_000
 
@@ -227,45 +262,66 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
     curve, expo, n_active, last_mids = [], [], [], {}
     guards, entry, stopped, rt = Guards(c), {}, set(), {}
     btc = sorted((int(a), b) for a, b in data.get("btc_daily", []))
+    intraday = basis.startswith("intraday_")
+    if basis == "intraday_amt":
+        limit = None
+    pick_every = int(c.get("reselect_ms", 30 * 60_000))
+    picks = []
+    st = {"elig": [], "ptr": 0, "live": [], "w": 0.0}
     for S in days:
         closes = [b for a, b in btc if a + DAY_MS <= S]
         vs = vol_scale(closes) if c.get("C2") else 1.0
-        sel = select_day(T, S, basis, c, set())
-        if follow == "track":
-            for code, since in active.items():
-                if code not in sel:
-                    linger.setdefault(code, set()).update(
-                        iv[0] for iv in T[code]["intervals"] if iv[3] >= since and _is_open(iv, S))
-            linger = {k: {i for i in v if _is_open(by_id[k][i], S)} for k, v in linger.items()}
-            linger = {k: v for k, v in linger.items() if v}
-            busy = sum(1 for k in linger if k not in sel)
-            n_new = None if limit is None else max(0, limit - busy)
-        else:
-            n_new = limit
-        chosen = sel if n_new is None else sel[:n_new]
-        active = {code: active.get(code, S) for code in chosen}
-        n_active.append(len(active))
-        w = slot if slot else (1.0 / len(active) if active else 0.0)
         end = S + DAY_MS
-        # 오늘 따라갈 수 있는 거래(새 거래만 + 끝까지 추적 중인 거래)를 연 시각 순서로
-        elig = []
-        for code in set(active) | set(linger):
-            if T[code].get("invest", 0.0) <= 0:
-                continue
-            since, lids = active.get(code), linger.get(code, ())
-            for iv in T[code]["intervals"]:
-                if iv[3] < end and (iv[4] is None or iv[4] > S) and \
-                        ((since is not None and iv[3] >= since) or iv[0] in lids):
-                    elig.append((iv[3], code, iv))
-        elig.sort(key=lambda x: x[0])
-        ptr, live = 0, []
+        day_ivs = {code: [iv for iv in t["intervals"] if iv[3] < end and (iv[4] is None or iv[4] > S)]
+                   for code, t in T.items()} if intraday else None
+        day_tr = {code: traits(t["daily"], t["intervals"], S) for code, t in T.items()} if intraday else None
+
+        def pick(now):
+            nonlocal active, linger
+            if intraday:
+                sel = select_intraday(T, now, S, basis, c, prices, day_ivs, day_tr)
+            else:
+                sel = select_day(T, S, basis, c, set())
+            if follow == "track":
+                for code, since in active.items():
+                    if code not in sel:
+                        linger.setdefault(code, set()).update(
+                            iv[0] for iv in T[code]["intervals"] if iv[3] >= since and _is_open(iv, now))
+                linger = {k: {i for i in v if _is_open(by_id[k][i], now)} for k, v in linger.items()}
+                linger = {k: v for k, v in linger.items() if v}
+                busy = sum(1 for k in linger if k not in sel)
+                n_new = None if limit is None else max(0, limit - busy)
+            else:
+                n_new = limit
+            chosen = sel if n_new is None else sel[:n_new]
+            active = {code: active.get(code, now) for code in chosen}
+            picks.append((now, list(chosen)))
+            # 지금 열려 있거나 오늘 안에 열릴, 따라갈 수 있는 거래(새 거래만 + 끝까지 추적 중인 거래)
+            elig = []
+            for code in set(active) | set(linger):
+                if T[code].get("invest", 0.0) <= 0:
+                    continue
+                since, lids = active.get(code), linger.get(code, ())
+                for iv in T[code]["intervals"]:
+                    if iv[3] < end and (iv[4] is None or iv[4] > now) and \
+                            ((since is not None and iv[3] >= since) or iv[0] in lids):
+                        elig.append((iv[3], code, iv))
+            elig.sort(key=lambda x: x[0])
+            st.update(elig=elig, ptr=0, live=[], w=slot if slot else (1.0 / len(active) if active else 0.0))
+
+        counts, next_pick = [], S
         for t in range(S, end, step):
+            if t >= next_pick or (intraday and not active):
+                pick(t)
+                counts.append(len(active))
+                next_pick = t + pick_every if intraday else end
             ex = {}
             tr = trend_mult(closes, _price(prices, "BTC-USDT-SWAP", t)) if c.get("C1") else 0
-            while ptr < len(elig) and elig[ptr][0] <= t:
-                live.append(elig[ptr][1:])
-                ptr += 1
-            live = [x for x in live if x[1][4] is None or x[1][4] > t]
+            elig, w = st["elig"], st["w"]
+            while st["ptr"] < len(elig) and elig[st["ptr"]][0] <= t:
+                st["live"].append(elig[st["ptr"]][1:])
+                st["ptr"] += 1
+            live = st["live"] = [x for x in st["live"] if x[1][4] is None or x[1][4] > t]
             per = {}
             for code, iv in live:
                 inv = T[code]["invest"]
@@ -312,7 +368,8 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
             guards.on_equity(t, eq)
             curve.append((t, eq))
             expo.append((t, broker.gross_exposure(last_mids) / eq if eq > 0 else 0.0))
-    return {"curve": curve, "exposure": expo, "broker": broker, "n_active": n_active,
+        n_active.append(sum(counts) / len(counts) if counts else 0)
+    return {"curve": curve, "exposure": expo, "broker": broker, "n_active": n_active, "picks": picks,
             "metrics": metrics(curve, expo, broker, n_active, days, c["initial_capital"])}
 
 

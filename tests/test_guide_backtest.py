@@ -7,7 +7,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from copybot.guide_backtest import Guards, only_reduce, select_day, simulate, traits, trend_mult, vol_scale  # noqa: E402
+from copybot.guide_backtest import Guards, only_reduce, select_day, simulate, today_pnl, traits, trend_mult, vol_scale  # noqa: E402
 from copybot.util import DAY_MS  # noqa: E402
 
 S = 100 * DAY_MS  # 고르는 날의 시작
@@ -285,6 +285,60 @@ class TestTraderCap(unittest.TestCase):
         a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 5.0, S0 + 600_000, None, 10.0]])  # 0.5배
         res = run({"a": a}, [S0], {"trader_cap": 1.0})
         self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.05, delta=0.003)
+
+
+# ── 금일 기준 (하루 중 30분마다 고르기) ──
+M3 = 3 * 60_000
+
+
+def path_prices(paths, days=2):
+    """paths: {코인: 함수(t) → 가격}. 3분 간격 시세."""
+    t0 = S0 - DAY_MS
+    n = (days + 1) * DAY_MS // M3
+    return {i: (t0, M3, [f(t0 + k * M3) for k in range(n)]) for i, f in paths.items()}
+
+
+class TestTodayPnl(unittest.TestCase):
+    def test_counts_only_moves_since_day_start(self):
+        prices = path_prices({BTC: lambda t: 100.0 if t < S0 else 110.0 if t < S0 + 2 * H else 120.0})
+        ivs = [["held", BTC, 1.0, S0 - H, None, 10.0],                 # 새벽 1시 전부터 들고 있음: 100 → 지금
+               ["closed", BTC, 1.0, S0 + H, S0 + 2 * H + M3, 10.0],     # 오늘 열고 닫음: 110 → 120
+               ["old", BTC, 1.0, S0 - 3 * H, S0 - H, 10.0],             # 어제 닫음: 안 셈
+               ["later", BTC, 1.0, S0 + 5 * H, None, 10.0]]             # 아직 안 열림: 안 셈
+        self.assertAlmostEqual(today_pnl(ivs, S0 + 4 * H, S0, prices), 10.0 + 10.0)  # 새벽 1시 가격 110 기준
+
+
+class TestIntraday(unittest.TestCase):
+    def _case(self):
+        # a는 X를, b는 Y를 새벽 1시 전부터 들고 있음. X는 새벽에 오르고, Y는 오후에 더 크게 오름
+        X, Y = "X-USDT-SWAP", "Y-USDT-SWAP"
+        prices = path_prices({X: lambda t: 100.0 + (5.0 if t >= S0 + 6 * 60_000 else 0.0),
+                              Y: lambda t: 100.0 + (20.0 if t >= S0 + 10 * H else 0.0),
+                              BTC: lambda t: 100.0})
+        a = trader({}, extra=[["ax", X, 10.0, S0 - H, None, 10.0]])
+        b = trader({}, extra=[["by", Y, 10.0, S0 - H, None, 10.0]])
+        return {"a": a, "b": b}, prices
+
+    def test_amount_basis_reselects_every_30_minutes(self):
+        T, prices = self._case()
+        res = run(T, [S0], {"basis": "intraday_amt", "slot": None, "base_top": 1, "step_ms": M3}, prices)
+        picks = dict(res["picks"])
+        self.assertEqual(picks[S0], [])                 # 새벽 1시: 모두 0이라 비어 있음
+        self.assertEqual(picks[S0 + 6 * 60_000], ["a"])  # 비어 있으면 확인할 때마다 다시 고름
+        self.assertNotIn(S0 + 9 * 60_000, picks)        # 찬 뒤에는 30분마다
+        self.assertIn(S0 + 36 * 60_000, picks)
+        later = [v for t, v in res["picks"] if t >= S0 + 10 * H]
+        self.assertEqual(later[0], ["b"])
+
+    def test_roi_basis_ranks_by_pnl_over_invest_and_applies_a4(self):
+        T, prices = self._case()
+        T["b"]["invest"] = 100.0  # 같은 시각에 b가 더 높은 수익률
+        T["c"] = trader({}, extra=[["cx", "X-USDT-SWAP", 10.0, S0 - H, None, 70.0]] +
+                        [[f"h{i}", BTC, 0.01, S0 - (30 - i) * DAY_MS + H, S0 - (30 - i) * DAY_MS + 2 * H, 100.0] for i in range(30)],
+                        invest=10.0)  # 수익률은 가장 높지만 평균 레버리지가 64배를 넘음 → A4에 걸림
+        res = run(T, [S0], {"basis": "intraday_roi", "min_invest": 10.0, "step_ms": M3}, prices)
+        late = [v for t, v in res["picks"] if t >= S0 + 11 * H][0]
+        self.assertEqual(late, ["b", "a"])
 
 
 if __name__ == "__main__":

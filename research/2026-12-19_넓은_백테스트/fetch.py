@@ -11,6 +11,8 @@ from copybot.okx import OKXAPI
 from copybot.util import DAY_MS
 
 o = OKXAPI(req_per_sec=4, market_req_per_sec=8)
+BAR = os.environ.get('BAR', '5m')  # 시세 간격 (12/19 3차 뒤: 실제 계좌처럼 3분으로 다시 받음, BAR=3m)
+PRE = 'prices' if BAR == '5m' else f'prices{BAR}'
 
 
 def load(p):
@@ -66,7 +68,7 @@ def coins(start, end):
 
 
 def prices(start, end, k=0, n=1, rev=0):
-    path = f'prices_{k}{"r" if rev else ""}.json.gz'
+    path = f'{PRE}_{k}{"r" if rev else ""}.json.gz'
     P = load(path) or {'bars': {}}
     insts = [c for i, c in enumerate(coins(start, end)) if i % n == k][::-1 if rev else 1]
     print('코인', len(insts), '종', flush=True)
@@ -74,7 +76,7 @@ def prices(start, end, k=0, n=1, rev=0):
         if inst in P['bars']:
             continue
         try:
-            cs = o.candles(inst, '5m', start, end)
+            cs = o.candles(inst, BAR, start, end)
         except Exception as e:
             print('시세 실패', inst, e); cs = []
         P['bars'][inst] = [[c[0], c[1]] for c in cs]
@@ -84,12 +86,12 @@ def prices(start, end, k=0, n=1, rev=0):
 
 def merge(start, end, n):
     bars = {}
-    for p in ['prices.json.gz'] + [f'prices_{k}{r}.json.gz' for k in range(n) for r in ('', 'r')]:
+    for p in [f'{PRE}.json.gz'] + [f'{PRE}_{k}{r}.json.gz' for k in range(n) for r in ('', 'r')]:
         x = load(p)
         if x:
             bars.update({k: v for k, v in x['bars'].items() if v})
     btc = [[c[0], c[4]] for c in o.candles('BTC-USDT-SWAP', '1D', start - 200 * DAY_MS, end)]
-    save('prices.json.gz', {'bars': bars, 'btc_daily': btc})
+    save(f'{PRE}.json.gz', {'bars': bars, 'btc_daily': btc})
     print('합침', len(bars), '종, 빠진 코인', sorted(set(coins(start, end)) - set(bars)))
 
 
