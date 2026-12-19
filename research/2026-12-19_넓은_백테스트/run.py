@@ -1,4 +1,5 @@
-"""넓은 백테스트(투자 지침 3단계) 실행 (2026-12-19). 사용: python fetch.py traders → python run.py window → python fetch.py prices START END → python run.py
+"""(A5는 이 시험 때의 하루 거래 수 기준으로 다시 돌리도록 a5_mode=count를 넘김)
+넓은 백테스트(투자 지침 3단계) 실행 (2026-12-19). 사용: python fetch.py traders → python run.py window → python fetch.py prices START END → python run.py
 비교 기준 2개 + 조합 6개 → 가장 나은 조합(수익률 ÷ 최대 낙폭) 위에 안전장치 7개. 시험은 6 + 7 = 13번.
 통과 조건(미리 정함): 비교 대상보다 수익률과 최대 낙폭이 둘 다 나음, 또는 최대 낙폭은 줄고 수익률은 1%p 넘게 나빠지지 않음."""
 import gzip, json, os, sys, time
@@ -54,7 +55,7 @@ def main():
 
     def go(name, cfg):
         t = time.time()
-        r = simulate(data, prices, cfg)['metrics']
+        r = simulate(data, prices, dict(cfg, a5_mode='count'))['metrics']
         R[name] = r
         lines.append(f"{name:24s} 수익률 {r['ret']*100:+7.2f}%  최대낙폭 {r['mdd']*100:6.2f}%  하루흔들림 {r['daily_std']*100:5.2f}%  "
                      f"수수료 {r['fees']:7.1f}  매매 {r['fills']:5d}  평균노출 {r['avg_exposure']:.2f}배  평균인원 {r['avg_n']:.1f}  "

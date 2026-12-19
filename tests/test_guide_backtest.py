@@ -19,10 +19,10 @@ def daily_from(pnls, invest=1000.0, end=S):
     return {end - (n - i) * DAY_MS: (p, p / invest) for i, p in enumerate(pnls)}
 
 
-def trades(n, lever=10.0, start=S - 29 * DAY_MS, inst="BTC-USDT-SWAP"):
-    """창 안에서 연 거래 n건 (id, 코인, 크기, 연 시각, 닫은 시각, 레버리지)."""
+def trades(n, lever=10.0, start=S - 29 * DAY_MS, inst="BTC-USDT-SWAP", hold_h=4.0):
+    """창 안에서 연 거래 n건 (id, 코인, 크기, 연 시각, 닫은 시각, 레버리지). 기본 보유 4시간(A5 통과)."""
     step = (S - start) // (n + 1)
-    return [[f"t{i}", inst, 0.01, start + i * step, start + i * step + 3_600_000, lever] for i in range(n)]
+    return [[f"t{i}", inst, 0.01, start + i * step, start + i * step + int(hold_h * 3_600_000), lever] for i in range(n)]
 
 
 class TestTraits(unittest.TestCase):
@@ -62,7 +62,7 @@ class TestSelectDay(unittest.TestCase):
         self.T = {
             "good": {"invest": 1000.0, "daily": daily_from([10, 12, -3] * 10), "intervals": trades(10)},
             "highlev": {"invest": 1000.0, "daily": daily_from([10, 12, -3] * 10), "intervals": trades(10, lever=70.0)},
-            "scalper": {"invest": 1000.0, "daily": daily_from([10, 12, -3] * 10), "intervals": trades(105)},
+            "scalper": {"invest": 1000.0, "daily": daily_from([10, 12, -3] * 10), "intervals": trades(105, hold_h=0.5)},
             # 하루 대박(최근 7일 안)에 기댄 사람: 이긴 날 1/30, 가장 큰 하루 ÷ 30일 합 > 1.61 → A3에 걸림
             "lumpy": {"invest": 1000.0, "daily": daily_from([-1] * 25 + [60, -1, -1, -1, -1]), "intervals": trades(10)},
             # 30일은 플러스지만 최근 7일 손해, 어제는 이익 → A6에 걸림, 1번 기준(전날 수익률)에는 들어감
@@ -102,7 +102,7 @@ class TestSelectDay(unittest.TestCase):
 
     def test_base_now_ranks_by_yesterday_amount_without_filters(self):
         T = {"rich": {"invest": 100000.0, "daily": daily_from([500.0] * 30, invest=100000.0), "intervals": trades(10, lever=70.0)},
-             "lev": {"invest": 1000.0, "daily": daily_from([10.0] * 30), "intervals": trades(105, lever=70.0)},
+             "lev": {"invest": 1000.0, "daily": daily_from([10.0] * 30), "intervals": trades(105, lever=70.0, hold_h=0.5)},
              "tiny": {"invest": 500.0, "daily": daily_from([20.0] * 30, invest=500.0), "intervals": trades(10)},
              "loss": {"invest": 1000.0, "daily": daily_from([10.0] * 29 + [-1.0]), "intervals": trades(10)}}
         self.assertEqual(select_day(T, S, "base_now", {}, set()), ["rich", "lev"])
@@ -123,7 +123,7 @@ def flat_prices(insts=(BTC,), px=100.0, days=4):
 def trader(yesterday, invest=1000.0, extra=()):
     """yesterday: {하루 시작 ms: 손익}. 지난 30일에 레버리지 10배 거래 6건(A4·A5 통과) + extra 거래."""
     daily = {t: (p, p / invest) for t, p in yesterday.items()}
-    old = [[f"o{i}", BTC, 0.01, S0 - (20 - i) * DAY_MS, S0 - (20 - i) * DAY_MS + 3_600_000, 10.0] for i in range(6)]
+    old = [[f"o{i}", BTC, 0.01, S0 - (20 - i) * DAY_MS, S0 - (20 - i) * DAY_MS + 4 * 3_600_000, 10.0] for i in range(6)]
     return {"invest": invest, "daily": daily, "intervals": old + [list(x) for x in extra]}
 
 
@@ -339,6 +339,32 @@ class TestIntraday(unittest.TestCase):
         res = run(T, [S0], {"basis": "intraday_roi", "min_invest": 10.0, "step_ms": M3}, prices)
         late = [v for t, v in res["picks"] if t >= S0 + 11 * H][0]
         self.assertEqual(late, ["b", "a"])
+
+
+# ── A5: 포지션을 들고 있는 시간 (사용자 결정 12/19 17:17·17:20) ──
+class TestA5Holding(unittest.TestCase):
+    def _iv(self, hours, n=6):
+        start = S - 20 * DAY_MS
+        return [[f"h{i}", BTC, 0.01, start + i * DAY_MS, start + i * DAY_MS + int(hours * H), 10.0] for i in range(n)]
+
+    def test_hold_is_median_hours_of_trades_closed_before_day_start(self):
+        iv = self._iv(2.0)
+        iv.append(["late", BTC, 0.01, S - H, S + 50 * H, 10.0])  # 고르는 날 이후에 닫힘 → 안 셈 (미래 정보)
+        self.assertAlmostEqual(traits(daily_from([1] * 30), iv, S)["hold"], 2.0)
+
+    def test_hold_unknown_with_fewer_than_five_closed_trades(self):
+        self.assertIsNone(traits(daily_from([1] * 30), self._iv(5.0, n=4), S)["hold"])
+
+    def test_a5_drops_traders_holding_under_three_hours(self):
+        T = {"fast": {"invest": 1000.0, "daily": daily_from([10.0] * 30), "intervals": self._iv(2.5)},
+             "slow": {"invest": 1000.0, "daily": daily_from([5.0] * 30), "intervals": self._iv(4.0)},
+             "unknown": {"invest": 1000.0, "daily": daily_from([8.0] * 30), "intervals": self._iv(4.0, n=4)}}
+        self.assertEqual(select_day(T, S, "sharpe30", {}, set()), [])  # 하루 손익이 일정해 흔들림 0 → 점수 없음
+        self.assertEqual(select_day(T, S, "day", {}, set()), ["slow"])
+
+    def test_old_count_rule_still_available_for_past_runs(self):
+        T = {"fast": {"invest": 1000.0, "daily": daily_from([10.0] * 30), "intervals": self._iv(2.5)}}
+        self.assertEqual(select_day(T, S, "day", {"a5_mode": "count"}, set()), ["fast"])
 
 
 if __name__ == "__main__":

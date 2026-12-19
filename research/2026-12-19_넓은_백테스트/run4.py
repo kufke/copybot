@@ -1,4 +1,5 @@
-"""넓은 백테스트 4차 (2026-12-19, 사용자 결정 13:18·13:31): 합의대로 '금일 기준'을 다시 돌림. 사용: python run4.py
+"""(A5는 이 시험 때의 하루 거래 수 기준으로 다시 돌리도록 a5_mode=count를 넘김)
+넓은 백테스트 4차 (2026-12-19, 사용자 결정 13:18·13:31): 합의대로 '금일 기준'을 다시 돌림. 사용: python run4.py
 1~3차는 금일 기준을 '전날 하루, 하루 한 번'으로 대신했음(사전 동의 없이, 합의와 다름). 이번에는:
 - 금일 손익 = 그날 새벽 1시(OKX 하루 시작)부터 그 시각까지 트레이더 거래의 가격 변화 (수수료·펀딩비 없음, 3분봉 시가)
 - 30분마다 다시 고름. 명단이 비면(새벽 1시 초기화 직후 등) 실제 계좌처럼 확인할 때마다 다시 고름
@@ -47,7 +48,7 @@ def main():
     lines, R, B = [f"기간 59일, 확인 간격 3분, 시세 코인 {len(prices)}종", ""], {}, {}
 
     def go(name, cfg):
-        res = simulate(data, prices, dict({'step_ms': STEP}, **cfg)); r = res['metrics']; R[name] = r; B[name] = blocks(res['curve'])
+        res = simulate(data, prices, dict({'step_ms': STEP}, **cfg, a5_mode='count')); r = res['metrics']; R[name] = r; B[name] = blocks(res['curve'])
         lines.append(f"{name:30s} 수익률 {r['ret']*100:+7.2f}%  최대낙폭 {r['mdd']*100:6.2f}%  하루흔들림 {r['daily_std']*100:5.2f}%  "
                      f"수수료 {r['fees']:7.1f}  매매 {r['fills']:5d}  평균노출 {r['avg_exposure']:.2f}배  평균인원 {r['avg_n']:.1f}")
         print(lines[-1], flush=True)

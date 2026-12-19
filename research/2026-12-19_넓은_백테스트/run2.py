@@ -1,4 +1,5 @@
-"""넓은 백테스트 2차 (2026-12-19, 1차 결과를 본 뒤 사용자 요청). 사용: python run2.py (fetch.py로 받은 자료 필요)
+"""(A5는 이 시험 때의 하루 거래 수 기준으로 다시 돌리도록 a5_mode=count를 넘김)
+넓은 백테스트 2차 (2026-12-19, 1차 결과를 본 뒤 사용자 요청). 사용: python run2.py (fetch.py로 받은 자료 필요)
 바꾼 것 (돌리기 전에 정함):
 - 수익률 = 손익 ÷ 투자금 (OKX 하루 손익률 대신). 고르는 기준(1번 전날 수익률, 3번 평균÷흔들림)과 A6에 씀
 - A6 문턱: 같은 방법(30일 수익률이 플러스인 트레이더×창의 최근 7일 손익률, 낮은 쪽 20%)으로 다시 계산
@@ -39,7 +40,7 @@ def main():
     R = {}
 
     def go(name, data, cfg):
-        r = simulate(data, prices, cfg)['metrics']; R[name] = r
+        r = simulate(data, prices, dict(cfg, a5_mode='count'))['metrics']; R[name] = r
         lines.append(f"{name:24s} 수익률 {r['ret']*100:+7.2f}%  최대낙폭 {r['mdd']*100:6.2f}%  하루흔들림 {r['daily_std']*100:5.2f}%  "
                      f"수수료 {r['fees']:7.1f}  매매 {r['fills']:5d}  평균노출 {r['avg_exposure']:.2f}배  평균인원 {r['avg_n']:.1f}  0명인날 {r['zero_days']}")
         print(lines[-1], flush=True)

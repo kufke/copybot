@@ -3,7 +3,7 @@
 스펙: research/2026-12-18_투자지침_후보/README.md (사용자 결정 12/19)
 - 고르는 기준 3가지: 'day'(전날 하루 수익률, 실시간의 금일 수익률 대신), 'roi30'(30일 수익률), 'sharpe30'(30일 평균÷흔들림)
 - 비교 기준 2가지: 'base_now'(전날 손익 금액 상위 35명 전부), 'base_30'(30일 수익률 상위 35명 전부)
-- 거르기: A4 레버리지, A5 하루 거래 수(모든 기준), A3 꾸준함(roi30만), A6 최근 7일(roi30, sharpe30)
+- 거르기: A4 레버리지, A5 초단타(보유 시간, 1~4차는 하루 거래 수)(모든 기준), A3 꾸준함(roi30만), A6 최근 7일(roi30, sharpe30)
 각 날의 고르기는 그날 시작(S) 전에 끝난 자료만 쓴다.
 """
 
@@ -24,7 +24,9 @@ DEFAULTS = {
     "min_invest": 1000.0,  # 투자금 하한
     "min_days": 28,        # 30일 기준에 필요한 기록 일수
     "lev_max": 64.0,       # A4
-    "tpd_max": 2.97,       # A5
+    "a5_mode": "hold",     # A5를 무엇으로 재나: "hold" 포지션을 들고 있는 시간(사용자 결정 12/19 17:17), "count" 하루 거래 수(1~4차)
+    "hold_min_h": 3.0,     # A5(hold): 최근 30일에 연 거래의 보유 시간 중간값이 이보다 짧으면 제외 (분포 낮은 쪽 20%, 사용자 결정 12/19 17:20)
+    "tpd_max": 2.97,       # A5(count): 하루 평균 거래 수 상한 (1~4차에서 씀)
     "min_trades_lev": 5,   # A4를 재려면 필요한 거래 수
     "win_min": 0.47,       # A3 이긴 날 비율
     "pf_min": 1.25,        # A3 번 돈÷잃은 돈
@@ -68,6 +70,7 @@ def traits(daily: dict, intervals: list, S: int) -> dict:
         "roi7": sum(daily[t][1] for t in days if t >= S - 7 * DAY_MS),
         "lev": (sum(levs) / len(levs)) if len(opened) >= DEFAULTS["min_trades_lev"] and levs else None,
         "tpd": len(opened) / 30,
+        "hold": _median_hold(opened, S),
     }
 
 
@@ -75,8 +78,19 @@ def _a4(tr, cfg):
     return tr["lev"] is not None and tr["lev"] <= _c(cfg, "lev_max")
 
 
+def _median_hold(opened: list, S: int):
+    """고르는 날(S) 전에 닫힌 거래들의 보유 시간(시간) 중간값. 5건 미만이면 잴 수 없음(None)."""
+    hs = sorted((iv[4] - iv[3]) / 3_600_000 for iv in opened if iv[4] is not None and iv[4] <= S)
+    if len(hs) < DEFAULTS["min_trades_lev"]:
+        return None
+    m = len(hs) // 2
+    return hs[m] if len(hs) % 2 else (hs[m - 1] + hs[m]) / 2
+
+
 def _a5(tr, cfg):
-    return tr["tpd"] <= _c(cfg, "tpd_max")
+    if _c(cfg, "a5_mode") == "count":
+        return tr["tpd"] <= _c(cfg, "tpd_max")
+    return tr["hold"] is not None and tr["hold"] >= _c(cfg, "hold_min_h")
 
 
 def _a3(tr, cfg):
