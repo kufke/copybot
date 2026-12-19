@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import math
 
+from .paper import PaperBroker
+from .strategy import plan_trades
 from .util import DAY_MS
 
 # 사용자와 정한 숫자 (12/19). cfg로 바꿀 수 있지만 결과를 본 뒤 바꾸지 않는다.
@@ -117,3 +119,115 @@ def select_day(traders: dict, S: int, basis: str, cfg: dict, exclude: set) -> li
     out = [c for _, c, tr in scored[: _c(cfg, "pool")] if all(f(tr, cfg) for f in filters)]
     n = _c(cfg, "max_n")
     return out[:n] if n else out
+
+
+# ── 따라 하기 시뮬레이션 ──
+SIM = {
+    "initial_capital": 10000.0, "taker_fee": 0.0005, "slippage_bps": 3.0,
+    "rebalance_band": 0.002, "min_trade_usd": 10.0,
+    "max_total_leverage": 3.0, "max_coin_leverage": 1.0,
+    "step_ms": 5 * 60_000, "slot": 0.1, "follow": "cut",
+}
+
+
+def _price(prices: dict, inst: str, t: int):
+    p = prices.get(inst)
+    if not p:
+        return None
+    t0, step, xs = p
+    i = (t - t0) // step
+    if i < 0 or i >= len(xs):
+        return None
+    return xs[i]
+
+
+def _is_open(iv, t):
+    return iv[3] <= t and (iv[4] is None or iv[4] > t)
+
+
+def simulate(data: dict, prices: dict, cfg: dict) -> dict:
+    """날마다 고르고, step_ms마다 따라 한다. 새 거래만 따라 함(명단에 들어온 뒤 연 거래).
+    follow='cut': 명단에서 빠지면 그 사람 몫을 바로 정리.
+    follow='track': 빠진 사람이 따라 산 거래는 그 사람이 닫을 때까지 유지하고, 그동안 자리 하나를 차지."""
+    c = dict(SIM)
+    c.update(cfg)
+    T, days, step = data["traders"], data["days"], int(c["step_ms"])
+    basis, follow, slot = c["basis"], c["follow"], c.get("slot")
+    limit = None if basis.startswith("base_") else c.get("max_n", DEFAULTS["max_n"])
+    by_id = {code: {iv[0]: iv for iv in t["intervals"]} for code, t in T.items()}
+    broker = PaperBroker(c["initial_capital"], c["taker_fee"], c["slippage_bps"])
+    active, linger = {}, {}  # active: {코드: 따라 하기 시작 시각}, linger: {코드: 계속 따라가는 거래 id}
+    curve, expo, n_active, last_mids = [], [], [], {}
+    for S in days:
+        sel = select_day(T, S, basis, c, set())
+        if follow == "track":
+            for code, since in active.items():
+                if code not in sel:
+                    linger.setdefault(code, set()).update(
+                        iv[0] for iv in T[code]["intervals"] if iv[3] >= since and _is_open(iv, S))
+            linger = {k: {i for i in v if _is_open(by_id[k][i], S)} for k, v in linger.items()}
+            linger = {k: v for k, v in linger.items() if v}
+            busy = sum(1 for k in linger if k not in sel)
+            n_new = None if limit is None else max(0, limit - busy)
+        else:
+            n_new = limit
+        chosen = sel if n_new is None else sel[:n_new]
+        active = {code: active.get(code, S) for code in chosen}
+        n_active.append(len(active))
+        w = slot if slot else (1.0 / len(active) if active else 0.0)
+        end = S + DAY_MS
+        cand = {code: [iv for iv in T[code]["intervals"] if iv[3] < end and (iv[4] is None or iv[4] > S)]
+                for code in set(active) | set(linger)}
+        for t in range(S, end, step):
+            ex = {}
+            for code, ivs in cand.items():
+                inv = T[code].get("invest", 0.0)
+                if inv <= 0:
+                    continue
+                since, lids = active.get(code), linger.get(code, ())
+                for iv in ivs:
+                    if not _is_open(iv, t):
+                        continue
+                    if not ((since is not None and iv[3] >= since) or iv[0] in lids):
+                        continue
+                    p = _price(prices, iv[1], t)
+                    if p is None:
+                        continue
+                    ex[iv[1]] = ex.get(iv[1], 0.0) + w * iv[2] * p / inv
+            cap_c = float(c["max_coin_leverage"])
+            ex = {k: max(-cap_c, min(cap_c, v)) for k, v in ex.items()}
+            gross, cap = sum(abs(v) for v in ex.values()), float(c["max_total_leverage"])
+            if gross > cap > 0:
+                ex = {k: v * cap / gross for k, v in ex.items()}
+            need = set(ex) | set(broker.positions)
+            mids = {i: _price(prices, i, t) for i in need}
+            mids = {i: v for i, v in mids.items() if v}
+            last_mids.update(mids)
+            eq = broker.equity(last_mids)
+            target = {k: v * eq for k, v in ex.items() if abs(v) > 1e-12 and k in mids}
+            if not broker.liquidated:
+                broker.execute(plan_trades(broker.sizes(), target, mids, eq, c), mids, t)
+                broker.check_liquidation(last_mids)
+            eq = broker.equity(last_mids)
+            curve.append((t, eq))
+            expo.append((t, broker.gross_exposure(last_mids) / eq if eq > 0 else 0.0))
+    return {"curve": curve, "exposure": expo, "broker": broker, "n_active": n_active,
+            "metrics": metrics(curve, expo, broker, n_active, days, c["initial_capital"])}
+
+
+def metrics(curve: list, expo: list, broker, n_active: list, days: list, cap0: float) -> dict:
+    """수익률, 최대 낙폭, 하루 손익 흔들림, 수수료, 매매 수, 평균 노출, 평균 인원, 아무도 없던 날."""
+    if not curve:
+        return {}
+    peak, mdd = cap0, 0.0
+    for _, e in curve:
+        peak = max(peak, e)
+        mdd = max(mdd, 1 - e / peak if peak > 0 else 0.0)
+    at = dict(curve)
+    marks = [cap0] + [at[S] for S in days[1:] if S in at] + [curve[-1][1]]
+    rets = [b / a - 1 for a, b in zip(marks, marks[1:]) if a > 0]
+    m = sum(rets) / len(rets) if rets else 0.0
+    sd = math.sqrt(sum((r - m) ** 2 for r in rets) / len(rets)) if rets else 0.0
+    return {"ret": curve[-1][1] / cap0 - 1, "mdd": mdd, "daily_std": sd, "fees": broker.fees_paid,
+            "fills": broker.n_trades, "avg_exposure": sum(x for _, x in expo) / len(expo),
+            "avg_n": sum(n_active) / len(n_active), "zero_days": sum(1 for n in n_active if n == 0)}

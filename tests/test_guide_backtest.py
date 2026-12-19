@@ -7,7 +7,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from copybot.guide_backtest import select_day, traits  # noqa: E402
+from copybot.guide_backtest import select_day, simulate, traits  # noqa: E402
 from copybot.util import DAY_MS  # noqa: E402
 
 S = 100 * DAY_MS  # 고르는 날의 시작
@@ -106,6 +106,94 @@ class TestSelectDay(unittest.TestCase):
              "tiny": {"invest": 500.0, "daily": daily_from([20.0] * 30, invest=500.0), "intervals": trades(10)},
              "loss": {"invest": 1000.0, "daily": daily_from([10.0] * 29 + [-1.0]), "intervals": trades(10)}}
         self.assertEqual(select_day(T, S, "base_now", {}, set()), ["rich", "lev"])
+
+
+# ── 따라 하기 시뮬레이션 ──
+S0 = 200 * DAY_MS
+STEP = 5 * 60_000
+BTC = "BTC-USDT-SWAP"
+
+
+def flat_prices(insts=(BTC,), px=100.0, days=4):
+    t0 = S0 - DAY_MS
+    n = (days + 1) * DAY_MS // STEP
+    return {i: (t0, STEP, [px] * n) for i in insts}
+
+
+def trader(yesterday, invest=1000.0, extra=()):
+    """yesterday: {하루 시작 ms: 손익}. 지난 30일에 레버리지 10배 거래 6건(A4·A5 통과) + extra 거래."""
+    daily = {t: (p, p / invest) for t, p in yesterday.items()}
+    old = [[f"o{i}", BTC, 0.01, S0 - (20 - i) * DAY_MS, S0 - (20 - i) * DAY_MS + 3_600_000, 10.0] for i in range(6)]
+    return {"invest": invest, "daily": daily, "intervals": old + [list(x) for x in extra]}
+
+
+def run(traders, days, cfg, prices=None):
+    data = {"traders": traders, "days": days, "btc_daily": []}
+    c = {"basis": "day", "follow": "cut", "slot": 0.1}
+    c.update(cfg)
+    return simulate(data, prices or flat_prices(), c)
+
+
+def exposure_at(res, t):
+    return dict(res["exposure"])[t]
+
+
+class TestSimulate(unittest.TestCase):
+    def test_one_times_leverage_trader_becomes_one_tenth_of_account(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 10.0, S0 + 600_000, None, 10.0]])  # 100×10 = 투자금의 1배
+        res = run({"a": a}, [S0], {})
+        self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.1, delta=0.003)
+
+    def test_trade_opened_before_listing_is_not_followed(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 10.0, S0 - 3_600_000, None, 10.0]])
+        res = run({"a": a}, [S0], {})
+        self.assertEqual(res["broker"].positions, {})
+
+    def _two_day_case(self):
+        S1 = S0 + DAY_MS
+        # a: 첫날 뽑히고 둘째 날 빠짐. 첫날 연 거래는 둘째 날 6시간 뒤 닫힘, 둘째 날 새로 연 거래도 있음
+        a = trader({S0 - DAY_MS: 10.0, S0: -5.0}, extra=[["a1", BTC, 10.0, S0 + 3_600_000, S1 + 6 * 3_600_000, 10.0],
+                                                         ["a2", BTC, 10.0, S1 + 3_600_000, None, 10.0]])
+        # b: 둘째 날만 뽑힘, 둘째 날 2시간 뒤 거래를 엶
+        b = trader({S0 - DAY_MS: -5.0, S0: 20.0}, extra=[["b1", "ETH-USDT-SWAP", 10.0, S1 + 2 * 3_600_000, None, 10.0]])
+        return S1, {"a": a, "b": b}
+
+    def test_cut_sells_dropped_traders_share_immediately(self):
+        S1, T = self._two_day_case()
+        res = run(T, [S0, S1], {"follow": "cut", "max_n": 1}, flat_prices((BTC, "ETH-USDT-SWAP")))
+        self.assertEqual(res["broker"].positions.get(BTC), None)
+        self.assertAlmostEqual(exposure_at(res, S1 + 3 * 3_600_000), 0.1, delta=0.003)  # b의 ETH만
+
+    def test_track_keeps_open_trade_until_trader_closes_and_holds_the_slot(self):
+        S1, T = self._two_day_case()
+        res = run(T, [S0, S1], {"follow": "track", "max_n": 1}, flat_prices((BTC, "ETH-USDT-SWAP")))
+        # 둘째 날 3시간: a1(BTC)은 계속 들고 있고, 자리가 1개뿐이라 b는 아직 못 들어옴, a2는 빠진 뒤 연 거래라 안 따라 함
+        self.assertAlmostEqual(exposure_at(res, S1 + 3 * 3_600_000), 0.1, delta=0.003)
+        self.assertEqual(set(res["broker"].positions), set())  # a1이 닫힌 뒤 남는 것 없음 (b는 다음 날부터)
+
+    def test_day_with_nobody_selected_makes_no_trades(self):
+        a = trader({S0 - DAY_MS: -10.0}, extra=[["n1", BTC, 10.0, S0 + 600_000, None, 10.0]])
+        res = run({"a": a}, [S0], {})
+        self.assertEqual(res["broker"].n_trades, 0)
+        self.assertEqual(res["metrics"]["zero_days"], 1)
+
+    def test_coin_without_prices_is_skipped(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["x1", "XYZ-USDT-SWAP", 10.0, S0 + 600_000, None, 10.0],
+                                                ["n1", BTC, 10.0, S0 + 600_000, None, 10.0]])
+        res = run({"a": a}, [S0], {})
+        self.assertEqual(set(res["broker"].positions), {BTC})
+
+    def test_long_and_short_of_same_coin_cancel_out(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["l", BTC, 10.0, S0 + 600_000, None, 10.0],
+                                                ["s", BTC, -10.0, S0 + 600_000, None, 10.0]])
+        res = run({"a": a}, [S0], {})
+        self.assertEqual(res["broker"].positions, {})
+
+    def test_baseline_splits_equally_among_all(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 10.0, S0 + 600_000, None, 10.0]])
+        b = trader({S0 - DAY_MS: 5.0})
+        res = run({"a": a, "b": b}, [S0], {"basis": "base_now", "slot": None})
+        self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.5, delta=0.003)
 
 
 if __name__ == "__main__":
