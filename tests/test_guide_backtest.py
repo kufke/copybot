@@ -7,7 +7,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from copybot.guide_backtest import select_day, simulate, traits  # noqa: E402
+from copybot.guide_backtest import Guards, only_reduce, select_day, simulate, traits, trend_mult, vol_scale  # noqa: E402
 from copybot.util import DAY_MS  # noqa: E402
 
 S = 100 * DAY_MS  # 고르는 날의 시작
@@ -194,6 +194,82 @@ class TestSimulate(unittest.TestCase):
         b = trader({S0 - DAY_MS: 5.0})
         res = run({"a": a, "b": b}, [S0], {"basis": "base_now", "slot": None})
         self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.5, delta=0.003)
+
+
+# ── 안전장치 ──
+H = 3_600_000
+
+
+class TestSafety(unittest.TestCase):
+    def test_b3_closes_trade_after_5pct_adverse_move_and_does_not_rebuy(self):
+        t0, n = S0 - DAY_MS, 3 * DAY_MS // STEP
+        px = [100.0] * n
+        for k in range(n):
+            t = t0 + k * STEP
+            if S0 + 2 * H <= t < S0 + 4 * H:
+                px[k] = 94.0  # 6% 하락
+        prices = {BTC: (t0, STEP, px)}
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 10.0, S0 + 600_000, None, 10.0]])
+        on = run({"a": a}, [S0], {"B3": True}, prices)
+        off = run({"a": a}, [S0], {}, prices)
+        self.assertEqual(exposure_at(on, S0 + 5 * H), 0.0)
+        self.assertAlmostEqual(exposure_at(off, S0 + 5 * H), 0.1, delta=0.003)
+
+    def test_pause_only_lets_positions_shrink(self):
+        sizes, mids = {BTC: 10.0}, {BTC: 100.0, "ETH-USDT-SWAP": 10.0}
+        self.assertEqual(only_reduce({BTC: 2000.0, "ETH-USDT-SWAP": 500.0}, sizes, mids), {BTC: 1000.0})
+        self.assertEqual(only_reduce({BTC: 400.0}, sizes, mids), {BTC: 400.0})
+        self.assertEqual(only_reduce({BTC: -500.0}, sizes, mids), {})
+
+    def test_b1_pauses_12h_after_20pct_drop_within_48h(self):
+        g = Guards({"B1": True})
+        g.on_equity(0, 10000.0)
+        g.on_equity(H, 7900.0)
+        self.assertTrue(g.paused(H + 1))
+        self.assertFalse(g.paused(13 * H + 1))
+
+    def test_b1_ignores_peak_older_than_48h(self):
+        g = Guards({"B1": True})
+        g.on_equity(0, 10000.0)
+        g.on_equity(49 * H, 7900.0)
+        self.assertFalse(g.paused(49 * H + 1))
+
+    def test_b2_pauses_4h_after_four_losing_closes_in_24h(self):
+        g = Guards({"B2": True})
+        for k in range(3):
+            g.on_close(k * H, -1.0)
+        g.on_close(3 * H, 5.0)  # 이익으로 끝난 건 안 셈
+        self.assertFalse(g.paused(3 * H + 1))
+        g.on_close(4 * H, -1.0)
+        self.assertTrue(g.paused(4 * H + 1))
+        self.assertFalse(g.paused(8 * H + 1))
+
+    def test_vol_scale_shrinks_when_recent_swings_grow(self):
+        closes, c = [], 100.0
+        for k in range(120):
+            c *= 1.01 if k % 2 else 0.99
+            closes.append(c)
+        calm = list(closes)
+        for k in range(7):
+            c *= 1.04 if k % 2 else 0.96
+            closes.append(c)
+        self.assertAlmostEqual(vol_scale(calm), 1.0)
+        self.assertLess(vol_scale(closes), 0.6)
+        self.assertGreater(vol_scale(closes), 0.3)
+        self.assertEqual(vol_scale(closes[:50]), 1.0)  # 자료가 모자라면 그대로
+
+    def test_trend_mult_needs_more_than_half_percent(self):
+        closes = [100.0] * 20
+        self.assertEqual(trend_mult(closes, 100.6), 1)
+        self.assertEqual(trend_mult(closes, 100.4), 0)
+        self.assertEqual(trend_mult(closes, 99.4), -1)
+        self.assertEqual(trend_mult(closes[:10], 120.0), 0)
+
+    def test_c1_scales_long_up_in_uptrend(self):
+        a = trader({S0 - DAY_MS: 10.0}, extra=[["n1", BTC, 10.0, S0 + 600_000, None, 10.0]])
+        data = {"traders": {"a": a}, "days": [S0], "btc_daily": [[S0 - (k + 1) * DAY_MS, 90.0] for k in range(30)]}
+        res = simulate(data, flat_prices(), {"basis": "day", "C1": True})
+        self.assertAlmostEqual(exposure_at(res, S0 + DAY_MS - STEP), 0.15, delta=0.003)
 
 
 if __name__ == "__main__":

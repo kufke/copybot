@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 
 from .paper import PaperBroker
 from .strategy import plan_trades
@@ -121,6 +122,71 @@ def select_day(traders: dict, S: int, basis: str, cfg: dict, exclude: set) -> li
     return out[:n] if n else out
 
 
+# ── 안전장치 ──
+HOUR_MS = 3_600_000
+
+
+def trend_mult(closes: list, price: float) -> int:
+    """C1: 비트코인 지금 가격이 지난 20일 종가 평균보다 0.5% 넘게 위면 +1, 아래면 −1, 그 사이면 0."""
+    if len(closes) < 20 or not price:
+        return 0
+    ma = sum(closes[-20:]) / 20
+    return 1 if price > ma * 1.005 else (-1 if price < ma * 0.995 else 0)
+
+
+def vol_scale(closes: list) -> float:
+    """C2: min(1, 지난 90일 하루 수익률 흔들림 ÷ 지난 7일 흔들림). 자료가 91일치보다 적으면 1."""
+    if len(closes) < 91:
+        return 1.0
+    r = [b / a - 1 for a, b in zip(closes[-91:], closes[-90:])]
+
+    def sd(xs):
+        m = sum(xs) / len(xs)
+        return math.sqrt(sum((x - m) ** 2 for x in xs) / len(xs))
+    s7 = sd(r[-7:])
+    return min(1.0, sd(r) / s7) if s7 > 0 else 1.0
+
+
+def only_reduce(target: dict, sizes: dict, mids: dict) -> dict:
+    """쉬는 동안(B1·B2) 목표: 들고 있는 포지션을 줄이기만 한다. 새 코인, 같은 방향 늘리기, 방향 바꾸기는 안 함."""
+    out = {}
+    for coin, tv in target.items():
+        cur = sizes.get(coin, 0.0) * mids.get(coin, 0.0)
+        if cur == 0 or (cur > 0) != (tv > 0):
+            continue
+        out[coin] = math.copysign(min(abs(tv), abs(cur)), cur)
+    return out
+
+
+class Guards:
+    """B1: 최근 48시간 최고 평가금액의 80% 이하 → 12시간 쉼. B2: 24시간 안에 손해로 끝난 정리 4번 → 4시간 쉼."""
+
+    def __init__(self, cfg: dict):
+        self.b1, self.b2 = bool(cfg.get("B1")), bool(cfg.get("B2"))
+        self.until, self.eq, self.losses = 0, deque(), deque()
+
+    def paused(self, t: int) -> bool:
+        return t < self.until
+
+    def on_equity(self, t: int, eq: float) -> None:
+        if not self.b1:
+            return
+        self.eq.append((t, eq))
+        while self.eq and self.eq[0][0] < t - 48 * HOUR_MS:
+            self.eq.popleft()
+        if eq <= 0.8 * max(e for _, e in self.eq) and t >= self.until:
+            self.until = t + 12 * HOUR_MS
+
+    def on_close(self, t: int, pnl: float) -> None:
+        if not self.b2 or pnl >= 0:
+            return
+        self.losses.append(t)
+        while self.losses and self.losses[0] < t - 24 * HOUR_MS:
+            self.losses.popleft()
+        if len(self.losses) >= 4:
+            self.until = max(self.until, t + 4 * HOUR_MS)
+
+
 # ── 따라 하기 시뮬레이션 ──
 SIM = {
     "initial_capital": 10000.0, "taker_fee": 0.0005, "slippage_bps": 3.0,
@@ -158,7 +224,11 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
     broker = PaperBroker(c["initial_capital"], c["taker_fee"], c["slippage_bps"])
     active, linger = {}, {}  # active: {코드: 따라 하기 시작 시각}, linger: {코드: 계속 따라가는 거래 id}
     curve, expo, n_active, last_mids = [], [], [], {}
+    guards, entry, stopped, rt = Guards(c), {}, set(), {}
+    btc = sorted((int(a), b) for a, b in data.get("btc_daily", []))
     for S in days:
+        closes = [b for a, b in btc if a + DAY_MS <= S]
+        vs = vol_scale(closes) if c.get("C2") else 1.0
         sel = select_day(T, S, basis, c, set())
         if follow == "track":
             for code, since in active.items():
@@ -180,6 +250,7 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
                 for code in set(active) | set(linger)}
         for t in range(S, end, step):
             ex = {}
+            tr = trend_mult(closes, _price(prices, "BTC-USDT-SWAP", t)) if c.get("C1") else 0
             for code, ivs in cand.items():
                 inv = T[code].get("invest", 0.0)
                 if inv <= 0:
@@ -193,22 +264,38 @@ def simulate(data: dict, prices: dict, cfg: dict) -> dict:
                     p = _price(prices, iv[1], t)
                     if p is None:
                         continue
-                    ex[iv[1]] = ex.get(iv[1], 0.0) + w * iv[2] * p / inv
+                    key = (code, iv[0])
+                    if key in stopped:
+                        continue
+                    if c.get("B3"):  # 우리가 산 가격보다 5% 불리하면 그 거래는 닫고 다시 사지 않음
+                        e = entry.setdefault(key, p)
+                        if (1 if iv[2] > 0 else -1) * (p / e - 1) <= -0.05:
+                            stopped.add(key)
+                            continue
+                    m = 1.0 if tr == 0 else (1.5 if (iv[2] > 0) == (tr > 0) else 0.5)
+                    ex[iv[1]] = ex.get(iv[1], 0.0) + w * iv[2] * p / inv * m
             cap_c = float(c["max_coin_leverage"])
             ex = {k: max(-cap_c, min(cap_c, v)) for k, v in ex.items()}
             gross, cap = sum(abs(v) for v in ex.values()), float(c["max_total_leverage"])
             if gross > cap > 0:
                 ex = {k: v * cap / gross for k, v in ex.items()}
+            ex = {k: v * vs for k, v in ex.items()}
             need = set(ex) | set(broker.positions)
             mids = {i: _price(prices, i, t) for i in need}
             mids = {i: v for i, v in mids.items() if v}
             last_mids.update(mids)
             eq = broker.equity(last_mids)
             target = {k: v * eq for k, v in ex.items() if abs(v) > 1e-12 and k in mids}
+            if guards.paused(t):
+                target = only_reduce(target, broker.sizes(), mids)
             if not broker.liquidated:
-                broker.execute(plan_trades(broker.sizes(), target, mids, eq, c), mids, t)
+                for f in broker.execute(plan_trades(broker.sizes(), target, mids, eq, c), mids, t):
+                    rt[f["coin"]] = rt.get(f["coin"], 0.0) + f["realized"] - f["fee"]
+                    if f["coin"] not in broker.positions:  # 이 코인 포지션이 끝남 → 손익 판정(B2)
+                        guards.on_close(t, rt.pop(f["coin"]))
                 broker.check_liquidation(last_mids)
             eq = broker.equity(last_mids)
+            guards.on_equity(t, eq)
             curve.append((t, eq))
             expo.append((t, broker.gross_exposure(last_mids) / eq if eq > 0 else 0.0))
     return {"curve": curve, "exposure": expo, "broker": broker, "n_active": n_active,
