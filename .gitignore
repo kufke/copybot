@@ -8,3 +8,4 @@ data/simulation/
 *.bak_*
 okx.json
 hl.json
+.superpowers/
